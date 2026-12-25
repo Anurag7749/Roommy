@@ -2,9 +2,32 @@ const { Server } = require('socket.io');
 const prisma = require('../lib/prisma');
 const logger = require('../lib/logger');
 const { hashToken } = require('../lib/tokens');
-const { SESSION_COOKIE_NAME } = require('../middleware/auth');
+const { SESSION_COOKIE_NAME } = require('../lib/constants');
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SOCKET_MESSAGE_WINDOW_MS = 60 * 1000;
+const SOCKET_MESSAGE_LIMIT = Number(process.env.MESSAGE_RATE_LIMIT_MAX || 30);
 
 let ioInstance = null;
+const userMessageBuckets = new Map();
+
+function isValidUuid(value) {
+  return typeof value === 'string' && UUID_REGEX.test(value);
+}
+
+function checkSocketMessageRate(userId) {
+  const now = Date.now();
+  const bucket = userMessageBuckets.get(userId);
+  if (!bucket || now - bucket.windowStart >= SOCKET_MESSAGE_WINDOW_MS) {
+    userMessageBuckets.set(userId, { windowStart: now, count: 1 });
+    return true;
+  }
+  if (bucket.count >= SOCKET_MESSAGE_LIMIT) {
+    return false;
+  }
+  bucket.count += 1;
+  return true;
+}
 
 function parseCookies(cookieHeader) {
   const cookies = {};
@@ -15,13 +38,25 @@ function parseCookies(cookieHeader) {
     if (idx === -1) continue;
     const key = pair.slice(0, idx).trim();
     const val = pair.slice(idx + 1).trim();
-    cookies[key] = decodeURIComponent(val);
+    try {
+      cookies[key] = decodeURIComponent(val);
+    } catch {
+      cookies[key] = val;
+    }
   }
   return cookies;
 }
 
 function roomName(conversationId) {
   return `conversation:${conversationId}`;
+}
+
+function userRoomName(userId) {
+  return `user:${userId}`;
+}
+
+function sessionRoomName(sessionId) {
+  return `session:${sessionId}`;
 }
 
 function emitToConversation(conversationId, event, payload) {
@@ -34,6 +69,22 @@ function disconnectRoomForUsers(conversationId) {
   const room = roomName(conversationId);
   ioInstance.to(room).emit('conversation:closed', { conversationId });
   ioInstance.in(room).socketsLeave(room);
+}
+
+function disconnectUserSockets(userId) {
+  if (!ioInstance || !userId) return;
+  ioInstance.in(userRoomName(userId)).disconnectSockets(true);
+}
+
+function disconnectSessionSockets(sessionId) {
+  if (!ioInstance || !sessionId) return;
+  ioInstance.in(sessionRoomName(sessionId)).disconnectSockets(true);
+}
+
+function closeSocket() {
+  if (!ioInstance) return;
+  ioInstance.close();
+  ioInstance = null;
 }
 
 async function authenticateSocket(socket, next) {
@@ -59,8 +110,9 @@ async function authenticateSocket(socket, next) {
     }
 
     socket.data.userId = session.userId;
+    socket.data.sessionId = session.id;
     return next();
-  } catch (err) {
+  } catch {
     return next(new Error('AUTH_REQUIRED'));
   }
 }
@@ -77,14 +129,17 @@ function initSocket(httpServer) {
 
   io.on('connection', (socket) => {
     const userId = socket.data.userId;
+    const sessionId = socket.data.sessionId;
+    socket.join(userRoomName(userId));
+    if (sessionId) socket.join(sessionRoomName(sessionId));
     logger.info({ userId, socketId: socket.id }, 'socket_connected');
 
     socket.on('conversation:join', async (payload, ack) => {
       const reply = typeof ack === 'function' ? ack : () => {};
       try {
         const conversationId = payload?.conversationId;
-        if (typeof conversationId !== 'string') {
-          return reply({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'conversationId is required' } });
+        if (!isValidUuid(conversationId)) {
+          return reply({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Valid conversationId is required' } });
         }
         const { assertConversationAccess } = require('../modules/messaging/messaging.service');
         await assertConversationAccess(userId, conversationId);
@@ -102,7 +157,7 @@ function initSocket(httpServer) {
     });
 
     socket.on('conversation:leave', (payload) => {
-      if (typeof payload?.conversationId === 'string') {
+      if (isValidUuid(payload?.conversationId)) {
         socket.leave(roomName(payload.conversationId));
       }
     });
@@ -110,9 +165,15 @@ function initSocket(httpServer) {
     socket.on('message:send', async (payload, ack) => {
       const reply = typeof ack === 'function' ? ack : () => {};
       try {
+        if (!checkSocketMessageRate(userId)) {
+          return reply({
+            ok: false,
+            error: { code: 'RATE_LIMITED', message: 'Too many messages sent, please slow down' },
+          });
+        }
         const conversationId = payload?.conversationId;
         const body = typeof payload?.body === 'string' ? payload.body.trim() : '';
-        if (!conversationId || !body || body.length > 2000) {
+        if (!isValidUuid(conversationId) || !body || body.length > 2000) {
           return reply({
             ok: false,
             error: { code: 'VALIDATION_ERROR', message: 'Valid conversationId and message body (1-2000 chars) required' },
@@ -140,9 +201,13 @@ function initSocket(httpServer) {
 module.exports = {
   parseCookies,
   roomName,
+  isValidUuid,
+  checkSocketMessageRate,
   authenticateSocket,
   initSocket,
+  closeSocket,
   emitToConversation,
   disconnectRoomForUsers,
+  disconnectUserSockets,
+  disconnectSessionSockets,
 };
-

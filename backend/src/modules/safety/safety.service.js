@@ -1,5 +1,5 @@
 const prisma = require('../../lib/prisma');
-const { badRequest, notFound } = require('../../lib/errors');
+const { badRequest, forbidden, notFound } = require('../../lib/errors');
 const { recordAudit } = require('../../lib/audit');
 const { disconnectRoomForUsers } = require('../../realtime/socket');
 
@@ -34,7 +34,7 @@ async function blockUser(blockerId, { blockedId }) {
     where: { id: blockedId },
     select: { id: true, status: true },
   });
-  if (!target) {
+  if (!target || target.status === 'DELETED') {
     throw notFound('User not found');
   }
 
@@ -76,6 +76,25 @@ async function blockUser(blockerId, { blockedId }) {
         await tx.conversationMember.updateMany({
           where: { conversationId: conn.conversation.id, leftAt: null },
           data: { leftAt: now },
+        });
+      }
+    }
+
+    // Revoke pending group invitations between the two users
+    if (tx.groupMember?.findMany) {
+      const sharedGroups = await tx.groupMember.findMany({
+        where: { userId: blockerId, status: 'ACTIVE' },
+        select: { groupId: true },
+      });
+      const groupIds = sharedGroups.map((g) => g.groupId);
+      if (groupIds.length > 0 && tx.groupMember.updateMany) {
+        await tx.groupMember.updateMany({
+          where: {
+            groupId: { in: groupIds },
+            userId: blockedId,
+            status: 'INVITED',
+          },
+          data: { status: 'DECLINED', leftAt: now },
         });
       }
     }
@@ -124,10 +143,49 @@ async function unblockUser(blockerId, blockedId) {
   return { unblocked: true };
 }
 
+async function verifyReportTarget(reporterId, targetType, targetId) {
+  if (targetType === 'USER') {
+    const user = await prisma.user.findUnique({ where: { id: targetId }, select: { id: true, status: true } });
+    if (!user || user.status === 'DELETED') {
+      throw notFound('Reported user not found');
+    }
+    return;
+  }
+
+  if (targetType === 'GROUP') {
+    const group = await prisma.group.findUnique({ where: { id: targetId }, select: { id: true } });
+    if (!group) {
+      throw notFound('Reported group not found');
+    }
+    return;
+  }
+
+  if (targetType === 'MESSAGE') {
+    const msg = await prisma.message.findUnique({
+      where: { id: targetId },
+      include: {
+        conversation: {
+          include: {
+            members: { where: { userId: reporterId }, select: { userId: true } },
+          },
+        },
+      },
+    });
+    if (!msg) {
+      throw notFound('Reported message not found');
+    }
+    if (!msg.conversation?.members || msg.conversation.members.length === 0) {
+      throw forbidden('You cannot report a message from a conversation you do not belong to');
+    }
+  }
+}
+
 async function submitReport(reporterId, { targetType, targetId, category, details }) {
   if (targetType === 'USER' && targetId === reporterId) {
     throw badRequest('You cannot report yourself');
   }
+
+  await verifyReportTarget(reporterId, targetType, targetId);
 
   const report = await prisma.report.create({
     data: {
@@ -175,4 +233,3 @@ module.exports = {
   submitReport,
   listMyReports,
 };
-

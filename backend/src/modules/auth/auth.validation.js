@@ -28,6 +28,8 @@ const registerSchema = z
     email: emailSchema,
     password: passwordSchema,
     phone: phoneSchema.optional(),
+    acceptTerms: z.boolean().optional(),
+    confirmAge18: z.boolean().optional(),
   })
   .strict();
 
@@ -55,10 +57,28 @@ const confirmRecoverySchema = z
   })
   .strict();
 
+const sessionIdParamSchema = z
+  .object({
+    id: z.string().uuid('Invalid session ID'),
+  })
+  .strict();
+
+const changePasswordSchema = z
+  .object({
+    currentPassword: passwordSchema,
+    newPassword: passwordSchema,
+  })
+  .strict()
+  .refine((v) => v.currentPassword !== v.newPassword, {
+    message: 'New password must be different from your current password',
+  });
+
 module.exports = {
   registerSchema,
   loginSchema,
   recoverySchema,
   confirmRecoverySchema,
+  sessionIdParamSchema,
+  changePasswordSchema,
   validate,
 };

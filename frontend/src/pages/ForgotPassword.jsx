@@ -1,66 +1,105 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../lib/api';
+import AuthShell from '../components/auth/AuthShell';
+import { AlertCircleIcon, Button, CheckCircleIcon, FormField, Input, useToast } from '../components/ui';
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [formError, setFormError] = useState('');
   const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const toast = useToast();
 
   async function handleSubmit(event) {
     event.preventDefault();
-    setError('');
+    setFormError('');
+    setEmailError('');
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setEmailError('Please enter a valid email address.');
+      return;
+    }
+
     setSubmitting(true);
     try {
-      await api.post('/auth/recovery', { email });
+      await api.post('/auth/recovery', { email: trimmed });
       setSubmitted(true);
+      toast.info('If an account exists, recovery instructions have been queued.');
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Unable to request password reset');
+      setFormError(err.response?.data?.error?.message || 'Unable to request password reset.');
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4">
-      <div className="w-full max-w-md bg-white shadow-sm rounded-lg p-8">
-        <h1 className="text-2xl font-semibold text-slate-900">Account recovery</h1>
-        <p className="mt-2 text-sm text-slate-600">
-          Enter your email address and we will send reset instructions if an account exists.
-        </p>
-        {submitted ? (
-          <p className="mt-6 rounded-md bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-800">
-            If an account matches that email, recovery instructions have been generated.
-          </p>
-        ) : (
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-700" htmlFor="email">Email</label>
-              <input
-                id="email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-              />
+    <AuthShell
+      title="Account recovery"
+      subtitle="Enter your email address and we will generate recovery instructions if an account matches."
+      footer={
+        <div className="flex items-center justify-center gap-4">
+          <Link to="/login" className="font-semibold text-navy hover:text-accent hover:underline">
+            Back to sign in
+          </Link>
+          <span className="text-border-strong" aria-hidden="true">·</span>
+          <Link to="/reset-password" className="hover:text-navy hover:underline">
+            Have a reset token?
+          </Link>
+        </div>
+      }
+    >
+      {submitted ? (
+        <div className="space-y-4">
+          <div className="flex items-start gap-2.5 rounded-control border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+            <CheckCircleIcon size={18} className="mt-0.5 text-emerald-600" />
+            <div className="space-y-1">
+              <p className="font-semibold">Check your recovery channel</p>
+              <p className="text-xs leading-relaxed text-emerald-800">
+                If an account matches <strong>{email.trim().toLowerCase()}</strong>, a one-time reset token valid for 1 hour has been generated.
+              </p>
             </div>
-            {error ? <p className="text-sm text-red-600">{error}</p> : null}
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full rounded-md bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+          </div>
+          <Link
+            to="/reset-password"
+            className="inline-flex w-full items-center justify-center rounded-control bg-navy px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-navy-hover"
+          >
+            Enter reset token
+          </Link>
+        </div>
+      ) : (
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          <FormField id="forgot-email" label="Email address" error={emailError} required>
+            <Input
+              id="forgot-email"
+              type="email"
+              autoComplete="email"
+              placeholder="you@example.com"
+              error={Boolean(emailError)}
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (emailError) setEmailError('');
+              }}
+            />
+          </FormField>
+
+          {formError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-control border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
             >
-              {submitting ? 'Submitting...' : 'Request reset'}
-            </button>
-          </form>
-        )}
-        <p className="mt-4 text-sm text-slate-600">
-          <Link to="/login" className="font-medium text-slate-900">Back to sign in</Link>
-        </p>
-      </div>
-    </div>
+              <AlertCircleIcon size={15} className="mt-0.5 text-red-600" />
+              <span>{formError}</span>
+            </div>
+          ) : null}
+
+          <Button type="submit" fullWidth size="lg" loading={submitting}>
+            {submitting ? 'Submitting...' : 'Request reset'}
+          </Button>
+        </form>
+      )}
+    </AuthShell>
   );
 }
-

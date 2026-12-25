@@ -120,6 +120,7 @@ describe('Matching service eligibility, privacy & pagination', () => {
     vi.spyOn(prisma.match, 'upsert').mockImplementation(async ({ create }) => ({
       id: `match-${create.userAId}-${create.userBId}`,
     }));
+    vi.spyOn(prisma.connectionRequest, 'findMany').mockResolvedValue([]);
 
     const defaultRes = await listMatches('u-me', { page: 1, limit: 20 });
     expect(defaultRes.items.map((i) => i.candidate.userId)).toEqual(['u-good']);
@@ -138,6 +139,7 @@ describe('Matching service eligibility, privacy & pagination', () => {
       { blockerId: 'u-blocked', blockedId: 'u-me' },
     ]);
     vi.spyOn(prisma.match, 'findUnique').mockResolvedValue(null);
+    vi.spyOn(prisma.connectionRequest, 'findMany').mockResolvedValue([]);
 
     await expect(getMatchDetail('u-me', 'u-blocked')).rejects.toMatchObject({
       status: 404,

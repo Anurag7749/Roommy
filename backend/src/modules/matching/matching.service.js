@@ -1,6 +1,7 @@
 const prisma = require('../../lib/prisma');
 const { notFound } = require('../../lib/errors');
-const { calculateCompatibility, SCORE_VERSION } = require('./scoring');
+const { getBlockedUserIds } = require('../../lib/blocks');
+const { calculateCompatibility, SCORE_VERSION, SCORING_WEIGHTS } = require('./scoring');
 
 const MATCH_USER_INCLUDE = {
   profile: true,
@@ -32,17 +33,18 @@ function isSufficientlyComplete(user) {
 
 function toSafeCandidatePreview(candidate, includeFullBio = false) {
   const bio = candidate.profile?.bio || '';
-  const scheduleCategories = [
-    ...new Set(
-      (candidate.schedules || [])
-        .map((s) => ({
-          category: s.category,
-          dayPattern: s.dayPattern || null,
-          approximate: Boolean(s.approximate),
-        }))
-        .map((entry) => JSON.stringify(entry)),
-    ),
-  ].map((raw) => JSON.parse(raw));
+  const seen = new Set();
+  const scheduleCategories = [];
+  for (const s of candidate.schedules || []) {
+    const key = `${s.category}|${s.dayPattern || ''}|${Boolean(s.approximate)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    scheduleCategories.push({
+      category: s.category,
+      dayPattern: s.dayPattern || null,
+      approximate: Boolean(s.approximate),
+    });
+  }
 
   return {
     userId: candidate.id,
@@ -76,24 +78,6 @@ function toSafeCandidatePreview(candidate, includeFullBio = false) {
     freshnessUpdatedAt: candidate.profile?.freshnessUpdatedAt || null,
     scheduleSummary: scheduleCategories,
   };
-}
-
-async function getBlockedUserIds(currentUserId) {
-  const blocks = await prisma.block.findMany({
-    where: {
-      OR: [{ blockerId: currentUserId }, { blockedId: currentUserId }],
-    },
-    select: {
-      blockerId: true,
-      blockedId: true,
-    },
-  });
-  const blocked = new Set();
-  for (const block of blocks) {
-    if (block.blockerId === currentUserId) blocked.add(block.blockedId);
-    if (block.blockedId === currentUserId) blocked.add(block.blockerId);
-  }
-  return blocked;
 }
 
 async function persistMatch(userIdA, userIdB, result) {
@@ -134,6 +118,37 @@ async function persistMatch(userIdA, userIdB, result) {
   });
 }
 
+async function getConnectionStatusMap(currentUserId, candidateIds) {
+  if (!candidateIds.length || !prisma.connectionRequest?.findMany) return new Map();
+  const conns = await prisma.connectionRequest.findMany({
+    where: {
+      OR: [
+        { senderId: currentUserId, recipientId: { in: candidateIds } },
+        { senderId: { in: candidateIds }, recipientId: currentUserId },
+      ],
+      status: { in: ['PENDING', 'ACCEPTED'] },
+    },
+    select: {
+      id: true,
+      senderId: true,
+      recipientId: true,
+      status: true,
+      conversation: { select: { id: true } },
+    },
+  });
+  const map = new Map();
+  for (const c of conns) {
+    const peerId = c.senderId === currentUserId ? c.recipientId : c.senderId;
+    map.set(peerId, {
+      id: c.id,
+      status: c.status,
+      direction: c.senderId === currentUserId ? 'OUTGOING' : 'INCOMING',
+      conversationId: c.status === 'ACCEPTED' ? c.conversation?.id || null : null,
+    });
+  }
+  return map;
+}
+
 async function listMatches(currentUserId, query) {
   const { page = 1, limit = 20, city, area, minScore, includeConflicts = false } = query;
 
@@ -165,7 +180,7 @@ async function listMatches(currentUserId, query) {
     candidateWhere.locationPreference = {
       is: {
         ...(city ? { cityId: { equals: city, mode: 'insensitive' } } : {}),
-        ...(area ? { areaId: { equals: area, mode: 'insensitive' } } : {}),
+        ...(area ? { areaId: { contains: area, mode: 'insensitive' } } : {}),
       },
     };
   }
@@ -173,6 +188,7 @@ async function listMatches(currentUserId, query) {
   const candidates = await prisma.user.findMany({
     where: candidateWhere,
     include: MATCH_USER_INCLUDE,
+    take: 250,
   });
 
   const scored = [];
@@ -187,25 +203,38 @@ async function listMatches(currentUserId, query) {
       continue;
     }
 
-    const stored = await persistMatch(currentUserId, candidate.id, compatibility);
-    scored.push({
-      id: stored.id,
-      candidate: toSafeCandidatePreview(candidate, false),
-      ...compatibility,
-    });
+    scored.push({ candidate, compatibility });
   }
 
   scored.sort((a, b) => {
-    const scoreA = a.score ?? -1;
-    const scoreB = b.score ?? -1;
+    const scoreA = a.compatibility.score ?? -1;
+    const scoreB = b.compatibility.score ?? -1;
     if (scoreB !== scoreA) return scoreB - scoreA;
-    if (b.coverage !== a.coverage) return b.coverage - a.coverage;
-    return a.candidate.userId.localeCompare(b.candidate.userId);
+    if (b.compatibility.coverage !== a.compatibility.coverage) {
+      return b.compatibility.coverage - a.compatibility.coverage;
+    }
+    return a.candidate.id.localeCompare(b.candidate.id);
   });
 
   const total = scored.length;
   const startIndex = (page - 1) * limit;
-  const items = scored.slice(startIndex, startIndex + limit);
+  const pageSlice = scored.slice(startIndex, startIndex + limit);
+
+  // Persist only the visible page in parallel instead of sequential writes for every candidate
+  const persisted = await Promise.all(
+    pageSlice.map((entry) => persistMatch(currentUserId, entry.candidate.id, entry.compatibility)),
+  );
+  const connMap = await getConnectionStatusMap(
+    currentUserId,
+    pageSlice.map((entry) => entry.candidate.id),
+  );
+
+  const items = pageSlice.map((entry, idx) => ({
+    id: persisted[idx].id,
+    candidate: toSafeCandidatePreview(entry.candidate, false),
+    connection: connMap.get(entry.candidate.id) || null,
+    ...entry.compatibility,
+  }));
 
   return {
     items,
@@ -216,6 +245,11 @@ async function listMatches(currentUserId, query) {
       totalPages: Math.max(1, Math.ceil(total / limit)),
     },
     scoreVersion: SCORE_VERSION,
+    weights: SCORING_WEIGHTS,
+    viewerState: {
+      status: currentUser.status,
+      isComplete: isSufficientlyComplete(currentUser),
+    },
   };
 }
 
@@ -257,11 +291,15 @@ async function getMatchDetail(currentUserId, id) {
   }
 
   const compatibility = calculateCompatibility(currentUser, candidate);
-  const stored = await persistMatch(currentUserId, candidate.id, compatibility);
+  const [stored, connMap] = await Promise.all([
+    persistMatch(currentUserId, candidate.id, compatibility),
+    getConnectionStatusMap(currentUserId, [candidate.id]),
+  ]);
 
   return {
     id: stored.id,
     candidate: toSafeCandidatePreview(candidate, true),
+    connection: connMap.get(candidate.id) || null,
     ...compatibility,
   };
 }
@@ -273,4 +311,3 @@ module.exports = {
   listMatches,
   getMatchDetail,
 };
-

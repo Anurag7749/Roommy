@@ -1,4 +1,5 @@
 const prisma = require('../../lib/prisma');
+const { badRequest } = require('../../lib/errors');
 
 function formatBudget(budget) {
   if (!budget) return null;
@@ -22,6 +23,19 @@ function formatMovePreference(profile) {
     moveWindowEnd: profile.moveWindowEnd,
     moveFlexibilityDays: profile.moveFlexibilityDays,
   };
+}
+
+function deduplicateLifestyle(items) {
+  const map = new Map();
+  for (const item of items) {
+    const key = item.category.trim().toLowerCase();
+    map.set(key, {
+      category: item.category.trim(),
+      level: item.level,
+      value: item.value === '' ? null : (item.value ?? null),
+    });
+  }
+  return [...map.values()];
 }
 
 async function getMyPreferences(userId) {
@@ -56,14 +70,15 @@ async function updateMyPreferences(userId, data) {
   const result = await prisma.$transaction(async (tx) => {
     let lifestylePreferences;
     if (data.lifestylePreferences !== undefined) {
+      const uniqueRows = deduplicateLifestyle(data.lifestylePreferences);
       await tx.lifestylePreference.deleteMany({ where: { userId } });
-      if (data.lifestylePreferences.length > 0) {
+      if (uniqueRows.length > 0) {
         await tx.lifestylePreference.createMany({
-          data: data.lifestylePreferences.map((item) => ({
+          data: uniqueRows.map((item) => ({
             userId,
             category: item.category,
             level: item.level,
-            value: item.value ?? null,
+            value: item.value,
           })),
         });
       }
@@ -102,6 +117,13 @@ async function updateMyPreferences(userId, data) {
     let budgetPreference;
     if (data.budgetPreference !== undefined) {
       const bud = data.budgetPreference;
+      const existingBudget = await tx.budgetPreference.findUnique({ where: { userId } });
+      const nextMin = bud.minMonthly !== undefined ? bud.minMonthly : (existingBudget?.minMonthly !== undefined && existingBudget?.minMonthly !== null ? Number(existingBudget.minMonthly) : null);
+      const nextMax = bud.maxMonthly !== undefined ? bud.maxMonthly : (existingBudget?.maxMonthly !== undefined && existingBudget?.maxMonthly !== null ? Number(existingBudget.maxMonthly) : null);
+      if (nextMin !== null && nextMax !== null && nextMin > nextMax) {
+        throw badRequest('minMonthly must be less than or equal to maxMonthly');
+      }
+
       budgetPreference = await tx.budgetPreference.upsert({
         where: { userId },
         create: {
@@ -127,6 +149,22 @@ async function updateMyPreferences(userId, data) {
     let profileUpdate;
     if (data.movePreference !== undefined) {
       const move = data.movePreference;
+      const existingProfile = tx.userProfile.findUnique
+        ? await tx.userProfile.findUnique({
+            where: { userId },
+            select: { moveWindowStart: true, moveWindowEnd: true },
+          })
+        : null;
+      const nextStart = move.moveWindowStart !== undefined
+        ? (move.moveWindowStart ? new Date(move.moveWindowStart) : null)
+        : (existingProfile?.moveWindowStart || null);
+      const nextEnd = move.moveWindowEnd !== undefined
+        ? (move.moveWindowEnd ? new Date(move.moveWindowEnd) : null)
+        : (existingProfile?.moveWindowEnd || null);
+      if (nextStart && nextEnd && nextEnd < nextStart) {
+        throw badRequest('moveWindowEnd must be on or after moveWindowStart');
+      }
+
       profileUpdate = await tx.userProfile.upsert({
         where: { userId },
         create: {

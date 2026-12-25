@@ -1,5 +1,6 @@
 const prisma = require('../../lib/prisma');
 const { badRequest, forbidden, notFound, conflict } = require('../../lib/errors');
+const { getBlockedUserIds, hasBlockBetween } = require('../../lib/blocks');
 const { disconnectRoomForUsers } = require('../../realtime/socket');
 
 const CONNECTION_TTL_DAYS = Number(process.env.CONNECTION_TTL_DAYS || 14);
@@ -20,26 +21,16 @@ function canTransition(fromStatus, toStatus) {
   return allowed.includes(toStatus);
 }
 
-async function hasBlockBetween(userA, userB, tx = prisma) {
-  const block = await tx.block.findFirst({
-    where: {
-      OR: [
-        { blockerId: userA, blockedId: userB },
-        { blockerId: userB, blockedId: userA },
-      ],
-    },
-  });
-  return Boolean(block);
-}
-
 function buildPeerView(peer, peerShares, connectionStatus, blocked) {
   const emailGranted =
     connectionStatus === 'ACCEPTED' &&
     !blocked &&
+    peer.status !== 'DELETED' &&
     peerShares.some((s) => s.fieldType === 'EMAIL' && s.consentStatus === 'GRANTED');
   const phoneGranted =
     connectionStatus === 'ACCEPTED' &&
     !blocked &&
+    peer.status !== 'DELETED' &&
     peerShares.some((s) => s.fieldType === 'PHONE' && s.consentStatus === 'GRANTED');
 
   return {
@@ -110,7 +101,7 @@ const CONNECTION_INCLUDE = {
 };
 
 async function listMyConnections(userId) {
-  const [connections, blocks] = await Promise.all([
+  const [connections, blockedSet] = await Promise.all([
     prisma.connectionRequest.findMany({
       where: {
         OR: [{ senderId: userId }, { recipientId: userId }],
@@ -118,17 +109,8 @@ async function listMyConnections(userId) {
       include: CONNECTION_INCLUDE,
       orderBy: { createdAt: 'desc' },
     }),
-    prisma.block.findMany({
-      where: {
-        OR: [{ blockerId: userId }, { blockedId: userId }],
-      },
-    }),
+    getBlockedUserIds(userId),
   ]);
-
-  const blockedSet = new Set();
-  for (const b of blocks) {
-    blockedSet.add(b.blockerId === userId ? b.blockedId : b.blockerId);
-  }
 
   return connections.map((c) => formatConnectionForUser(c, userId, blockedSet));
 }
@@ -138,9 +120,14 @@ async function sendConnectionRequest(senderId, { recipientId }, idempotencyKey =
     throw badRequest('You cannot send a connection request to yourself');
   }
 
-  if (idempotencyKey) {
+  const safeKey =
+    typeof idempotencyKey === 'string' && idempotencyKey.trim().length > 0 && idempotencyKey.trim().length <= 128
+      ? idempotencyKey.trim()
+      : null;
+
+  if (safeKey) {
     const existingByKey = await prisma.connectionRequest.findUnique({
-      where: { idempotencyKey },
+      where: { idempotencyKey: safeKey },
       include: CONNECTION_INCLUDE,
     });
     if (existingByKey) {
@@ -151,10 +138,13 @@ async function sendConnectionRequest(senderId, { recipientId }, idempotencyKey =
     }
   }
 
-  const recipient = await prisma.user.findUnique({
-    where: { id: recipientId },
-    select: { id: true, status: true },
-  });
+  const [sender, recipient] = await Promise.all([
+    prisma.user.findUnique({ where: { id: senderId }, select: { id: true, status: true } }),
+    prisma.user.findUnique({ where: { id: recipientId }, select: { id: true, status: true } }),
+  ]);
+  if (sender && sender.status === 'PAUSED') {
+    throw forbidden('Resume discovery before sending new connection requests');
+  }
   if (!recipient || recipient.status !== 'ACTIVE') {
     throw notFound('Recipient not found');
   }
@@ -178,18 +168,33 @@ async function sendConnectionRequest(senderId, { recipientId }, idempotencyKey =
   }
 
   const expiresAt = new Date(Date.now() + CONNECTION_TTL_DAYS * 24 * 60 * 60 * 1000);
-  const created = await prisma.connectionRequest.create({
-    data: {
-      senderId,
-      recipientId,
-      status: 'PENDING',
-      idempotencyKey: idempotencyKey || null,
-      expiresAt,
-    },
-    include: CONNECTION_INCLUDE,
-  });
-
-  return formatConnectionForUser(created, senderId, new Set());
+  try {
+    const created = await prisma.connectionRequest.create({
+      data: {
+        senderId,
+        recipientId,
+        status: 'PENDING',
+        idempotencyKey: safeKey,
+        expiresAt,
+      },
+      include: CONNECTION_INCLUDE,
+    });
+    return formatConnectionForUser(created, senderId, new Set());
+  } catch (err) {
+    if (err && err.code === 'P2002' && safeKey) {
+      const existing = await prisma.connectionRequest.findUnique({
+        where: { idempotencyKey: safeKey },
+        include: CONNECTION_INCLUDE,
+      });
+      if (existing && existing.senderId === senderId) {
+        return formatConnectionForUser(existing, senderId, new Set());
+      }
+    }
+    if (err && err.code === 'P2002') {
+      throw conflict('An active or pending connection already exists');
+    }
+    throw err;
+  }
 }
 
 async function acceptConnection(userId, connectionId) {
@@ -225,10 +230,20 @@ async function acceptConnection(userId, connectionId) {
       throw forbidden('Connection cannot be accepted due to a block');
     }
 
-    await tx.connectionRequest.update({
-      where: { id: connectionId },
-      data: { status: 'ACCEPTED', decidedAt: now },
-    });
+    if (tx.connectionRequest.updateMany) {
+      const claimed = await tx.connectionRequest.updateMany({
+        where: { id: connectionId, status: 'PENDING', expiresAt: { gt: now } },
+        data: { status: 'ACCEPTED', decidedAt: now },
+      });
+      if (claimed.count !== 1) {
+        throw conflict('Connection request is no longer pending');
+      }
+    } else {
+      await tx.connectionRequest.update({
+        where: { id: connectionId },
+        data: { status: 'ACCEPTED', decidedAt: now },
+      });
+    }
 
     const conversation = await tx.conversation.upsert({
       where: { connectionId },
@@ -270,6 +285,21 @@ async function declineConnection(userId, connectionId) {
     throw conflict(`Cannot decline connection in ${conn.status} state`);
   }
 
+  if (prisma.connectionRequest.updateMany) {
+    const claimed = await prisma.connectionRequest.updateMany({
+      where: { id: connectionId, status: 'PENDING' },
+      data: { status: 'DECLINED', decidedAt: now },
+    });
+    if (claimed.count !== 1) {
+      throw conflict('Connection request is no longer pending');
+    }
+    const updated = await prisma.connectionRequest.findUnique({
+      where: { id: connectionId },
+      include: CONNECTION_INCLUDE,
+    });
+    return formatConnectionForUser(updated, userId, new Set());
+  }
+
   const updated = await prisma.connectionRequest.update({
     where: { id: connectionId },
     data: { status: 'DECLINED', decidedAt: now },
@@ -301,10 +331,20 @@ async function revokeConnection(userId, connectionId) {
       throw conflict(`Cannot revoke connection in ${conn.status} state`);
     }
 
-    await tx.connectionRequest.update({
-      where: { id: connectionId },
-      data: { status: 'REVOKED', decidedAt: now },
-    });
+    if (tx.connectionRequest.updateMany) {
+      const claimed = await tx.connectionRequest.updateMany({
+        where: { id: connectionId, status: conn.status },
+        data: { status: 'REVOKED', decidedAt: now },
+      });
+      if (claimed.count !== 1) {
+        throw conflict('Connection state has already changed');
+      }
+    } else {
+      await tx.connectionRequest.update({
+        where: { id: connectionId },
+        data: { status: 'REVOKED', decidedAt: now },
+      });
+    }
 
     if (conn.conversation) {
       await tx.conversation.update({
@@ -394,4 +434,3 @@ module.exports = {
   revokeConnection,
   updateContactConsent,
 };
-

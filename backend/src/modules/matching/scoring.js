@@ -1,15 +1,13 @@
-const SCORE_VERSION = 'v1.0';
-const STALE_DAYS = 90;
-const STALE_WEIGHT_FACTOR = 0.7;
+const {
+  SCORE_VERSION,
+  STALE_DAYS,
+  STALE_WEIGHT_FACTOR,
+  normalizeWeights,
+  getConfiguredWeights,
+} = require('./weights');
 const WEEK_MINUTES = 7 * 24 * 60;
 
-const SCORING_WEIGHTS = Object.freeze({
-  lifestyle: 0.35,
-  schedule: 0.25,
-  location: 0.15,
-  budget: 0.15,
-  moveTimeline: 0.1,
-});
+const SCORING_WEIGHTS = getConfiguredWeights();
 
 const DAY_INDEX = {
   SUN: 0,
@@ -168,11 +166,38 @@ function groupSchedulesByCategory(schedules) {
   return map;
 }
 
+function unwrapLifestyleValue(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value) && 'choice' in value) {
+    return { raw: value.choice, isPrivate: Boolean(value.private) };
+  }
+  return { raw: value, isPrivate: false };
+}
+
+function normalizeLifestyleValue(value) {
+  const { raw } = unwrapLifestyleValue(value);
+  if (typeof raw === 'string') {
+    return raw.trim().toLowerCase();
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const sorted = {};
+    for (const key of Object.keys(raw).sort()) {
+      sorted[key] = normalizeLifestyleValue(raw[key]);
+    }
+    return sorted;
+  }
+  return raw;
+}
+
+function valuesMatch(valA, valB) {
+  return JSON.stringify(normalizeLifestyleValue(valA)) === JSON.stringify(normalizeLifestyleValue(valB));
+}
+
 function scoreLifestyle(userA, userB) {
   const alignments = [];
   const differences = [];
   const unknowns = [];
   const mustHaveConflicts = [];
+  const sharedPreferences = [];
 
   const mapA = new Map();
   for (const pref of userA.lifestylePreferences || []) {
@@ -200,34 +225,42 @@ function scoreLifestyle(userA, userB) {
       continue;
     }
 
-    const hasValA = a.value !== null && a.value !== undefined && a.value !== '';
-    const hasValB = b.value !== null && b.value !== undefined && b.value !== '';
+    const unwrappedA = unwrapLifestyleValue(a.value);
+    const unwrappedB = unwrapLifestyleValue(b.value);
+    const hasValA = unwrappedA.raw !== null && unwrappedA.raw !== undefined && unwrappedA.raw !== '';
+    const hasValB = unwrappedB.raw !== null && unwrappedB.raw !== undefined && unwrappedB.raw !== '';
+    const isPrivatePref = unwrappedA.isPrivate || unwrappedB.isPrivate;
+    const displayLabel = isPrivatePref ? 'a private preference' : `lifestyle "${category}"`;
 
     if (!hasValA && !hasValB) {
       scores.push(75);
-      alignments.push(`Both declared lifestyle preference "${category}".`);
+      alignments.push(`Both declared ${displayLabel}.`);
       continue;
     }
     if (!hasValA || !hasValB) {
-      unknowns.push(`Lifestyle "${category}" value is missing for one user.`);
+      unknowns.push(`Preference value is missing for one user (${displayLabel}).`);
       continue;
     }
 
-    const sameValue = JSON.stringify(a.value) === JSON.stringify(b.value);
+    const sameValue = valuesMatch(a.value, b.value);
     if (sameValue) {
       scores.push(100);
-      alignments.push(`Aligned on lifestyle "${category}".`);
+      alignments.push(`Aligned on ${displayLabel}.`);
+      if (!isPrivatePref) {
+        const prettyVal = String(unwrappedA.raw).replace(/_/g, ' ');
+        sharedPreferences.push(`${a.category}: ${prettyVal}`);
+      }
     } else if (a.level === 'MUST' || b.level === 'MUST') {
       scores.push(0);
-      const conflictText = `Must-have conflict on lifestyle "${category}".`;
+      const conflictText = `Must-have conflict on ${displayLabel}.`;
       mustHaveConflicts.push(conflictText);
       differences.push(conflictText);
     } else if (a.level === 'PREFERRED' || b.level === 'PREFERRED') {
       scores.push(30);
-      differences.push(`Preferred difference on lifestyle "${category}".`);
+      differences.push(`Preferred difference on ${displayLabel}.`);
     } else {
       scores.push(60);
-      differences.push(`Flexible difference on lifestyle "${category}".`);
+      differences.push(`Flexible difference on ${displayLabel}.`);
     }
   }
 
@@ -236,13 +269,18 @@ function scoreLifestyle(userA, userB) {
   }
 
   const avg = Math.round((scores.reduce((sum, s) => sum + s, 0) / scores.length) * 100) / 100;
-  return { score: avg, status: 'KNOWN', alignments, differences, unknowns, mustHaveConflicts };
+  return { score: avg, status: 'KNOWN', alignments, differences, unknowns, mustHaveConflicts, sharedPreferences };
 }
 
 function scoreSchedule(userA, userB) {
   const alignments = [];
   const differences = [];
   const unknowns = [];
+
+  if (userA.profile?.scheduleVisibility === 'HIDDEN' || userB.profile?.scheduleVisibility === 'HIDDEN') {
+    unknowns.push('One or both users chose to keep their schedule private.');
+    return { score: null, status: 'UNKNOWN', alignments, differences, unknowns, mustHaveConflicts: [] };
+  }
 
   const mapA = groupSchedulesByCategory(userA.schedules);
   const mapB = groupSchedulesByCategory(userB.schedules);
@@ -320,17 +358,29 @@ function scoreLocation(userA, userB) {
     return { score: 0, status: 'KNOWN', alignments, differences, unknowns, mustHaveConflicts };
   }
 
-  const areaA = normalizeString(locA?.areaId);
-  const areaB = normalizeString(locB?.areaId);
+  const areasA = String(locA?.areaId || '')
+    .split(',')
+    .map((s) => normalizeString(s))
+    .filter(Boolean);
+  const areasB = String(locB?.areaId || '')
+    .split(',')
+    .map((s) => normalizeString(s))
+    .filter(Boolean);
 
-  if (!areaA || !areaB) {
+  if (areasA.length === 0 || areasB.length === 0) {
     alignments.push('Same target city.');
     unknowns.push('Broad target area is missing for one or both users.');
     return { score: 60, status: 'KNOWN', alignments, differences, unknowns, mustHaveConflicts };
   }
 
-  if (areaA === areaB) {
-    alignments.push('Same target city and broad area.');
+  const areaSetB = new Set(areasB);
+  const overlapAreas = areasA.filter((a) => areaSetB.has(a));
+  if (overlapAreas.length > 0) {
+    alignments.push(
+      overlapAreas.length === 1
+        ? `Same target city and broad area (${overlapAreas[0]}).`
+        : 'Same target city and overlapping broad areas.',
+    );
     return { score: 100, status: 'KNOWN', alignments, differences, unknowns, mustHaveConflicts };
   }
 
@@ -354,11 +404,12 @@ function normalizeBudgetRange(budget) {
   if (!hasMin && !hasMax) return null;
 
   const min = hasMin ? Number(budget.minMonthly) : 0;
-  const max = hasMax ? Number(budget.maxMonthly) : min;
-  if (!Number.isFinite(min) || !Number.isFinite(max) || max < min) return null;
+  const max = hasMax ? Number(budget.maxMonthly) : Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(min) || (hasMax && !Number.isFinite(max)) || max < min) return null;
   return {
     min,
     max,
+    openMax: !hasMax,
     currency: normalizeString(budget.currency || 'INR').toUpperCase(),
     period: normalizeString(budget.period || 'MONTHLY').toUpperCase(),
     expenseAssumptions: budget.expenseAssumptions || null,
@@ -383,19 +434,36 @@ function scoreBudget(userA, userB) {
     return { score: null, status: 'UNKNOWN', alignments, differences, unknowns, mustHaveConflicts: [] };
   }
 
-  const overlap = intervalOverlap(budA.min, budA.max, budB.min, budB.max);
-  const union = Math.max(budA.max, budB.max) - Math.min(budA.min, budB.min);
-
   let score;
-  if (budA.min === budA.max && budB.min === budB.max && budA.min === budB.min) {
-    score = 100;
-  } else if (overlap > 0 && union > 0) {
-    score = Math.round((overlap / union) * 10000) / 100;
+  if (budA.openMax || budB.openMax) {
+    if (budA.openMax && budB.openMax) {
+      score = 100;
+    } else {
+      const openMin = budA.openMax ? budA.min : budB.min;
+      const bounded = budA.openMax ? budB : budA;
+      if (bounded.max >= openMin) {
+        score = 100;
+      } else {
+        const gap = openMin - bounded.max;
+        const scale = Math.max(openMin, 1000);
+        score = Math.max(0, Math.round((1 - gap / scale) * 10000) / 100);
+      }
+    }
+    unknowns.push('One or both users omitted a maximum budget cap.');
   } else {
-    const gap = Math.max(budA.min - budB.max, budB.min - budA.max);
-    const midpoint = (budA.min + budA.max + budB.min + budB.max) / 4;
-    const scale = Math.max(midpoint, 1000);
-    score = Math.max(0, Math.round((1 - gap / scale) * 10000) / 100);
+    const overlap = intervalOverlap(budA.min, budA.max, budB.min, budB.max);
+    const union = Math.max(budA.max, budB.max) - Math.min(budA.min, budB.min);
+
+    if (budA.min === budA.max && budB.min === budB.max && budA.min === budB.min) {
+      score = 100;
+    } else if (overlap > 0 && union > 0) {
+      score = Math.round((overlap / union) * 10000) / 100;
+    } else {
+      const gap = Math.max(budA.min - budB.max, budB.min - budA.max);
+      const midpoint = (budA.min + budA.max + budB.min + budB.max) / 4;
+      const scale = Math.max(midpoint, 1000);
+      score = Math.max(0, Math.round((1 - gap / scale) * 10000) / 100);
+    }
   }
 
   if (score >= 70) {
@@ -458,6 +526,7 @@ function isProfileStale(profile, now = new Date()) {
 
 function calculateCompatibility(userA, userB, options = {}) {
   const now = options.now || new Date();
+  const activeWeights = options.weights ? normalizeWeights(options.weights) : getConfiguredWeights();
 
   const categories = {
     lifestyle: scoreLifestyle(userA, userB),
@@ -474,7 +543,7 @@ function calculateCompatibility(userA, userB, options = {}) {
   const unknowns = [];
   const mustHaveConflicts = [];
 
-  for (const [name, weight] of Object.entries(SCORING_WEIGHTS)) {
+  for (const [name, weight] of Object.entries(activeWeights)) {
     const cat = categories[name];
     if (cat.score !== null) {
       knownWeight += weight;
@@ -500,10 +569,14 @@ function calculateCompatibility(userA, userB, options = {}) {
       ? Math.round((isStale ? baseScore * STALE_WEIGHT_FACTOR : baseScore) * 100) / 100
       : null;
 
+  const sharedPreferences = categories.lifestyle.sharedPreferences || [];
+  const whyYouMatch = alignments.slice(0, 5);
+  const thingsToDiscuss = [...differences, ...unknowns.filter((u) => !u.includes('expense assumptions'))].slice(0, 5);
+
   return {
     score: adjustedScore,
     scoreVersion: SCORE_VERSION,
-    weights: { ...SCORING_WEIGHTS },
+    weights: { ...activeWeights },
     coverage: Math.round(knownWeight * 100),
     isStale,
     freshnessFactor: isStale ? STALE_WEIGHT_FACTOR : 1,
@@ -514,6 +587,9 @@ function calculateCompatibility(userA, userB, options = {}) {
       budget: categories.budget.score,
       moveTimeline: categories.moveTimeline.score,
     },
+    sharedPreferences,
+    whyYouMatch,
+    thingsToDiscuss,
     alignments,
     differences,
     unknowns,
@@ -527,7 +603,10 @@ module.exports = {
   STALE_DAYS,
   STALE_WEIGHT_FACTOR,
   SCORING_WEIGHTS,
+  WEEK_MINUTES,
   intervalOverlap,
+  mergeIntervals,
+  totalIntervalLength,
   expandBlockToWeeklyUtc,
   scoreLifestyle,
   scoreSchedule,

@@ -1,6 +1,6 @@
 const prisma = require('../../lib/prisma');
 const { forbidden, notFound } = require('../../lib/errors');
-const { hasBlockBetween } = require('../connections/connections.service');
+const { getBlockedUserIds, hasBlockBetween } = require('../../lib/blocks');
 const { emitToConversation } = require('../../realtime/socket');
 
 function serializeMessage(message) {
@@ -56,61 +56,74 @@ async function assertConversationAccess(userId, conversationId) {
 }
 
 async function listMyConversations(userId) {
-  const memberships = await prisma.conversationMember.findMany({
-    where: {
-      userId,
-      leftAt: null,
-      conversation: {
-        status: 'ACTIVE',
-        connection: {
-          status: 'ACCEPTED',
+  const [memberships, blockedSet] = await Promise.all([
+    prisma.conversationMember.findMany({
+      where: {
+        userId,
+        leftAt: null,
+        conversation: {
+          status: 'ACTIVE',
+          connection: {
+            status: 'ACCEPTED',
+          },
         },
       },
-    },
-    include: {
-      conversation: {
-        include: {
-          connection: {
-            include: {
-              sender: {
-                select: {
-                  id: true,
-                  profile: { select: { displayName: true, occupationType: true } },
+      include: {
+        conversation: {
+          include: {
+            connection: {
+              include: {
+                sender: {
+                  select: {
+                    id: true,
+                    profile: { select: { displayName: true, occupationType: true } },
+                  },
                 },
-              },
-              recipient: {
-                select: {
-                  id: true,
-                  profile: { select: { displayName: true, occupationType: true } },
+                recipient: {
+                  select: {
+                    id: true,
+                    profile: { select: { displayName: true, occupationType: true } },
+                  },
                 },
               },
             },
-          },
-          messages: {
-            orderBy: { createdAt: 'desc' },
-            take: 1,
+            messages: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+            },
           },
         },
       },
-    },
-    orderBy: { joinedAt: 'desc' },
-  });
+      orderBy: { joinedAt: 'desc' },
+    }),
+    getBlockedUserIds(userId),
+  ]);
 
-  const blocks = await prisma.block.findMany({
-    where: {
-      OR: [{ blockerId: userId }, { blockedId: userId }],
-    },
-  });
-  const blockedSet = new Set();
-  for (const b of blocks) {
-    blockedSet.add(b.blockerId === userId ? b.blockedId : b.blockerId);
-  }
-
-  const result = [];
-  for (const m of memberships) {
+  const visibleMemberships = memberships.filter((m) => {
     const conn = m.conversation.connection;
     const peer = conn.senderId === userId ? conn.recipient : conn.sender;
-    if (blockedSet.has(peer.id)) continue;
+    return !blockedSet.has(peer.id);
+  });
+
+  const unreadCounts = await Promise.all(
+    visibleMemberships.map(async (m) => {
+      if (!prisma.message?.count) return 0;
+      const since = m.lastReadAt || m.joinedAt;
+      return prisma.message.count({
+        where: {
+          conversationId: m.conversationId,
+          senderId: { not: userId },
+          createdAt: { gt: since },
+        },
+      });
+    }),
+  );
+
+  const result = [];
+  for (let i = 0; i < visibleMemberships.length; i += 1) {
+    const m = visibleMemberships[i];
+    const conn = m.conversation.connection;
+    const peer = conn.senderId === userId ? conn.recipient : conn.sender;
 
     const lastMessage = m.conversation.messages[0] ? serializeMessage(m.conversation.messages[0]) : null;
     result.push({
@@ -118,6 +131,8 @@ async function listMyConversations(userId) {
       connectionId: conn.id,
       status: m.conversation.status,
       createdAt: m.conversation.createdAt,
+      lastMessageAt: m.conversation.lastMessageAt || lastMessage?.createdAt || m.conversation.createdAt,
+      unreadCount: unreadCounts[i] || 0,
       peer: {
         userId: peer.id,
         displayName: peer.profile?.displayName || 'Unnamed user',
@@ -127,6 +142,7 @@ async function listMyConversations(userId) {
     });
   }
 
+  result.sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime());
   return result;
 }
 
@@ -134,10 +150,12 @@ async function listMessages(userId, conversationId, { page = 1, limit = 50 }) {
   await assertConversationAccess(userId, conversationId);
 
   const skip = (page - 1) * limit;
+  // Fetch newest-first page so page=1 always contains the latest messages,
+  // then reverse for chronological rendering in the chat window.
   const [messages, total] = await Promise.all([
     prisma.message.findMany({
       where: { conversationId },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { createdAt: 'desc' },
       skip,
       take: limit,
     }),
@@ -145,7 +163,7 @@ async function listMessages(userId, conversationId, { page = 1, limit = 50 }) {
   ]);
 
   return {
-    items: messages.map(serializeMessage),
+    items: [...messages].reverse().map(serializeMessage),
     pagination: {
       page,
       limit,
@@ -158,18 +176,40 @@ async function listMessages(userId, conversationId, { page = 1, limit = 50 }) {
 async function sendMessage(userId, conversationId, { body }) {
   await assertConversationAccess(userId, conversationId);
 
-  const created = await prisma.message.create({
-    data: {
-      conversationId,
-      senderId: userId,
-      body,
-      moderationStatus: 'VISIBLE',
-    },
+  const now = new Date();
+  const created = await prisma.$transaction(async (tx) => {
+    const msg = await tx.message.create({
+      data: {
+        conversationId,
+        senderId: userId,
+        body,
+        moderationStatus: 'VISIBLE',
+      },
+    });
+    if (tx.conversation?.update) {
+      await tx.conversation
+        .update({
+          where: { id: conversationId },
+          data: { lastMessageAt: now },
+        })
+        .catch(() => undefined);
+    }
+    return msg;
   });
 
   const serialized = serializeMessage(created);
   emitToConversation(conversationId, 'message:new', serialized);
   return serialized;
+}
+
+async function markConversationRead(userId, conversationId) {
+  await assertConversationAccess(userId, conversationId);
+  const now = new Date();
+  await prisma.conversationMember.update({
+    where: { conversationId_userId: { conversationId, userId } },
+    data: { lastReadAt: now },
+  });
+  return { readAt: now.toISOString() };
 }
 
 module.exports = {
@@ -178,5 +218,5 @@ module.exports = {
   listMyConversations,
   listMessages,
   sendMessage,
+  markConversationRead,
 };
-

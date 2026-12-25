@@ -1,7 +1,7 @@
 const prisma = require('../../lib/prisma');
 const { badRequest, forbidden, notFound, conflict } = require('../../lib/errors');
+const { hasBlockWithAny } = require('../../lib/blocks');
 const { calculateCompatibility, SCORE_VERSION } = require('../matching/scoring');
-const { hasBlockBetween } = require('../connections/connections.service');
 
 const MEMBER_USER_INCLUDE = {
   profile: true,
@@ -91,12 +91,27 @@ function calculateGroupPairwise(activeMembers, options = {}) {
     }
   }
 
+  const averageScore =
+    knownScoreCount > 0 ? Math.round((knownScoreSum / knownScoreCount) * 100) / 100 : null;
+  // Conflict-aware group score: blends average (65%) and weakest pair (35%),
+  // then subtracts a penalty per conflicting pair so averages never hide dealbreakers.
+  const conflictPenalty = Math.min(30, criticalConflicts.length * 15);
+  const groupCompatibilityScore =
+    averageScore !== null && lowestPair !== null
+      ? Math.max(
+          0,
+          Math.min(100, Math.round((0.65 * averageScore + 0.35 * lowestPair.score - conflictPenalty) * 100) / 100),
+        )
+      : null;
+
   return {
     scoreVersion: SCORE_VERSION,
     memberCount: n,
     expectedPairCount,
     pairs,
-    averageScore: knownScoreCount > 0 ? Math.round((knownScoreSum / knownScoreCount) * 100) / 100 : null,
+    averageScore,
+    conflictPenalty,
+    groupCompatibilityScore,
     lowestPair,
     hasCriticalConflicts: criticalConflicts.length > 0,
     criticalConflicts,
@@ -141,6 +156,7 @@ async function listMyGroups(userId) {
     where: {
       userId,
       status: { in: ['ACTIVE', 'INVITED'] },
+      group: { status: 'ACTIVE' },
     },
     include: {
       group: {
@@ -215,8 +231,8 @@ async function inviteToGroup(inviterId, groupId, { userId: inviteeId }) {
     throw forbidden('Only active members can invite others');
   }
 
-  const activeCount = group.members.filter((m) => m.status === 'ACTIVE').length;
-  if (activeCount >= group.maxMembers) {
+  const activeMembers = group.members.filter((m) => m.status === 'ACTIVE');
+  if (activeMembers.length >= group.maxMembers) {
     throw conflict('Group has reached its maximum member limit');
   }
 
@@ -228,8 +244,26 @@ async function inviteToGroup(inviterId, groupId, { userId: inviteeId }) {
     throw notFound('User not found');
   }
 
-  if (await hasBlockBetween(inviterId, inviteeId)) {
-    throw forbidden('Unable to invite this user');
+  const activeMemberIds = activeMembers.map((m) => m.userId);
+  if (await hasBlockWithAny(inviteeId, activeMemberIds)) {
+    throw forbidden('Unable to invite this user due to a block');
+  }
+
+  // Enforce inviting existing mutually accepted connections only
+  if (prisma.connectionRequest?.findFirst) {
+    const acceptedConn = await prisma.connectionRequest.findFirst({
+      where: {
+        OR: [
+          { senderId: inviterId, recipientId: inviteeId },
+          { senderId: inviteeId, recipientId: inviterId },
+        ],
+        status: 'ACCEPTED',
+      },
+      select: { id: true },
+    });
+    if (!acceptedConn) {
+      throw forbidden('You can only invite users you have an accepted connection with');
+    }
   }
 
   const existing = group.members.find((m) => m.userId === inviteeId);
@@ -272,15 +306,13 @@ async function joinGroup(userId, groupId) {
       throw forbidden('An active invitation is required to join this group');
     }
 
-    const activeCount = group.members.filter((m) => m.status === 'ACTIVE').length;
-    if (activeCount >= group.maxMembers) {
+    const activeMemberIds = group.members.filter((m) => m.status === 'ACTIVE').map((m) => m.userId);
+    if (activeMemberIds.length >= group.maxMembers) {
       throw conflict('Group is full');
     }
 
-    for (const member of group.members) {
-      if (member.status === 'ACTIVE' && (await hasBlockBetween(userId, member.userId, tx))) {
-        throw forbidden('Cannot join group due to a block with an existing member');
-      }
+    if (await hasBlockWithAny(userId, activeMemberIds, tx)) {
+      throw forbidden('Cannot join group due to a block with an existing member');
     }
 
     return tx.groupMember.update({
@@ -294,6 +326,21 @@ async function joinGroup(userId, groupId) {
   });
 
   return { membership };
+}
+
+async function declineGroupInvite(userId, groupId) {
+  const now = new Date();
+  const membership = await prisma.groupMember.findUnique({
+    where: { groupId_userId: { groupId, userId } },
+  });
+  if (!membership || membership.status !== 'INVITED') {
+    throw notFound('Pending group invitation not found');
+  }
+  await prisma.groupMember.update({
+    where: { groupId_userId: { groupId, userId } },
+    data: { status: 'DECLINED', leftAt: now },
+  });
+  return { declined: true };
 }
 
 async function leaveGroup(userId, groupId) {
@@ -314,16 +361,124 @@ async function leaveGroup(userId, groupId) {
     },
   });
 
+  // Transfer ownership to earliest remaining active member, or close group if empty
+  if (prisma.groupMember.findMany && prisma.group?.update) {
+    const remaining = await prisma.groupMember.findMany({
+      where: { groupId, status: 'ACTIVE' },
+      orderBy: { joinedAt: 'asc' },
+    });
+    if (remaining.length === 0) {
+      await prisma.group
+        .update({ where: { id: groupId }, data: { status: 'CLOSED' } })
+        .catch(() => undefined);
+    } else if (membership.role === 'OWNER') {
+      await prisma.groupMember
+        .update({
+          where: { groupId_userId: { groupId, userId: remaining[0].userId } },
+          data: { role: 'OWNER' },
+        })
+        .catch(() => undefined);
+    }
+  }
+
   return { left: true };
+}
+
+async function updateGroup(actorId, groupId, data) {
+  const group = await prisma.group.findUnique({
+    where: { id: groupId },
+    include: { members: true },
+  });
+  if (!group || group.status !== 'ACTIVE') {
+    throw notFound('Group not found');
+  }
+
+  const membership = group.members.find((m) => m.userId === actorId && m.status === 'ACTIVE');
+  if (!membership || membership.role !== 'OWNER') {
+    throw forbidden('Only the group owner can update group preferences');
+  }
+
+  const activeCount = group.members.filter((m) => m.status === 'ACTIVE').length;
+  if (data.maxMembers !== undefined && data.maxMembers < activeCount) {
+    throw conflict(`maxMembers cannot be less than current active member count (${activeCount})`);
+  }
+
+  const nextMin = data.budgetMin !== undefined ? data.budgetMin : (group.budgetMin !== null ? Number(group.budgetMin) : null);
+  const nextMax = data.budgetMax !== undefined ? data.budgetMax : (group.budgetMax !== null ? Number(group.budgetMax) : null);
+  if (nextMin !== null && nextMax !== null && nextMin > nextMax) {
+    throw badRequest('budgetMin must be less than or equal to budgetMax');
+  }
+
+  const nextStart =
+    data.moveWindowStart !== undefined
+      ? (data.moveWindowStart ? new Date(data.moveWindowStart) : null)
+      : group.moveWindowStart;
+  const nextEnd =
+    data.moveWindowEnd !== undefined
+      ? (data.moveWindowEnd ? new Date(data.moveWindowEnd) : null)
+      : group.moveWindowEnd;
+  if (nextStart && nextEnd && nextEnd < nextStart) {
+    throw badRequest('moveWindowEnd must be on or after moveWindowStart');
+  }
+
+  const updated = await prisma.group.update({
+    where: { id: groupId },
+    data: {
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(data.cityId !== undefined ? { cityId: data.cityId } : {}),
+      ...(data.areaId !== undefined ? { areaId: data.areaId } : {}),
+      ...(data.budgetMin !== undefined ? { budgetMin: data.budgetMin } : {}),
+      ...(data.budgetMax !== undefined ? { budgetMax: data.budgetMax } : {}),
+      ...(data.currency !== undefined ? { currency: data.currency } : {}),
+      ...(data.moveWindowStart !== undefined ? { moveWindowStart: nextStart } : {}),
+      ...(data.moveWindowEnd !== undefined ? { moveWindowEnd: nextEnd } : {}),
+      ...(data.maxMembers !== undefined ? { maxMembers: data.maxMembers } : {}),
+    },
+  });
+
+  return formatGroup(updated);
+}
+
+async function removeGroupMember(actorId, groupId, targetUserId) {
+  if (actorId === targetUserId) {
+    throw badRequest('Use leave group to remove yourself');
+  }
+
+  const group = await prisma.group.findUnique({
+    where: { id: groupId },
+    include: { members: true },
+  });
+  if (!group || group.status !== 'ACTIVE') {
+    throw notFound('Group not found');
+  }
+
+  const actorMembership = group.members.find((m) => m.userId === actorId && m.status === 'ACTIVE');
+  if (!actorMembership || actorMembership.role !== 'OWNER') {
+    throw forbidden('Only the group owner can remove members');
+  }
+
+  const targetMembership = group.members.find((m) => m.userId === targetUserId && m.status === 'ACTIVE');
+  if (!targetMembership) {
+    throw notFound('Active group member not found');
+  }
+
+  await prisma.groupMember.update({
+    where: { groupId_userId: { groupId, userId: targetUserId } },
+    data: { status: 'LEFT', leftAt: new Date() },
+  });
+
+  return { removed: true };
 }
 
 module.exports = {
   calculateGroupPairwise,
   createGroup,
+  updateGroup,
   listMyGroups,
   getGroupDetail,
   inviteToGroup,
   joinGroup,
+  declineGroupInvite,
   leaveGroup,
+  removeGroupMember,
 };
-

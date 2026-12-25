@@ -1,6 +1,5 @@
 const authService = require('./auth.service');
-
-const SESSION_COOKIE_NAME = process.env.SESSION_COOKIE_NAME || 'rm_session';
+const { SESSION_COOKIE_NAME } = require('../../lib/constants');
 
 function cookieOptions() {
   return {
@@ -81,4 +80,65 @@ async function me(req, res, next) {
   }
 }
 
-module.exports = { register, login, logout, recovery, confirmRecovery, me, clearSessionCookie };
+async function listSessions(req, res, next) {
+  try {
+    const sessions = await authService.listActiveSessions(req.userId, req.session.id);
+    return res.json({ sessions });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function revokeSession(req, res, next) {
+  try {
+    const result = await authService.revokeSessionById(req.userId, req.params.id);
+    if (req.params.id === req.session.id) {
+      clearSessionCookie(res);
+    }
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function revokeOthers(req, res, next) {
+  try {
+    const result = await authService.revokeOtherSessions(req.userId, req.session.id);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function changePassword(req, res, next) {
+  try {
+    const result = await authService.changePassword(req.userId, req.session.id, req.body);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function verificationStatus(req, res, next) {
+  try {
+    const verification = await authService.getVerificationStatus(req.userId);
+    return res.json({ verification });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+module.exports = {
+  register,
+  login,
+  logout,
+  recovery,
+  confirmRecovery,
+  me,
+  listSessions,
+  revokeSession,
+  revokeOthers,
+  changePassword,
+  verificationStatus,
+  clearSessionCookie,
+};

@@ -2,11 +2,26 @@ const { z } = require('zod');
 
 const preferenceLevelSchema = z.enum(['MUST', 'PREFERRED', 'FLEXIBLE']);
 
+const lifestyleValueSchema = z
+  .union([
+    z.string().trim().max(120, 'Lifestyle value is too long'),
+    z.number().finite(),
+    z.boolean(),
+    z.null(),
+    z
+      .object({
+        choice: z.string().trim().max(120, 'Lifestyle value is too long'),
+        private: z.boolean().default(false),
+      })
+      .strict(),
+  ])
+  .optional();
+
 const lifestylePreferenceSchema = z
   .object({
     category: z.string().trim().min(1, 'Category is required').max(100, 'Category is too long'),
     level: preferenceLevelSchema.default('FLEXIBLE'),
-    value: z.any().optional(),
+    value: lifestyleValueSchema,
   })
   .strict();
 
@@ -23,7 +38,7 @@ const budgetPreferenceSchema = z
     minMonthly: z.number().finite().min(0, 'Minimum budget cannot be negative').max(10000000).nullable().optional(),
     maxMonthly: z.number().finite().min(0, 'Maximum budget cannot be negative').max(10000000).nullable().optional(),
     currency: z.string().trim().toUpperCase().length(3, 'Currency must be a 3-letter code').optional(),
-    period: z.string().trim().min(2, 'Period is required').max(20, 'Period is too long').optional(),
+    period: z.enum(['MONTHLY']).optional(),
     expenseAssumptions: z.string().trim().max(300, 'Expense assumptions must be at most 300 characters').nullable().optional(),
   })
   .strict()

@@ -6,11 +6,13 @@ const {
   createScheduleHandler,
   updateScheduleHandler,
   deleteScheduleHandler,
+  compareScheduleHandler,
 } = require('./schedules.controller');
 const {
   createScheduleSchema,
   updateScheduleSchema,
   scheduleIdParamSchema,
+  peerIdParamSchema,
 } = require('./schedules.validation');
 
 const router = Router();
@@ -18,6 +20,7 @@ const router = Router();
 router.use('/schedules', requireAuth);
 
 router.get('/schedules', listSchedulesHandler);
+router.get('/schedules/compare/:peerId', validate(peerIdParamSchema, 'params'), compareScheduleHandler);
 router.post('/schedules', validate(createScheduleSchema), createScheduleHandler);
 router.put(
   '/schedules/:id',

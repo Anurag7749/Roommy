@@ -1,8 +1,7 @@
 const prisma = require('../lib/prisma');
 const { unauthorized, forbidden } = require('../lib/errors');
 const { hashToken } = require('../lib/tokens');
-
-const SESSION_COOKIE_NAME = process.env.SESSION_COOKIE_NAME || 'rm_session';
+const { SESSION_COOKIE_NAME, SESSION_LAST_SEEN_THROTTLE_MS } = require('../lib/constants');
 
 async function requireAuth(req, res, next) {
   try {
@@ -47,12 +46,15 @@ async function requireAuth(req, res, next) {
       return next(unauthorized('Session invalid'));
     }
 
-    await prisma.session
-      .update({
-        where: { id: session.id },
-        data: { lastSeenAt: now },
-      })
-      .catch(() => undefined);
+    const lastSeenMs = session.lastSeenAt ? new Date(session.lastSeenAt).getTime() : 0;
+    if (now.getTime() - lastSeenMs >= SESSION_LAST_SEEN_THROTTLE_MS) {
+      await prisma.session
+        .update({
+          where: { id: session.id },
+          data: { lastSeenAt: now },
+        })
+        .catch(() => undefined);
+    }
 
     req.session = session;
     req.user = session.user;

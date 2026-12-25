@@ -27,9 +27,19 @@ async function sendMessageHandler(req, res, next) {
   }
 }
 
+async function markReadHandler(req, res, next) {
+  try {
+    const result = await messagingService.markConversationRead(req.userId, req.params.id);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   listConversationsHandler,
   listMessagesHandler,
   sendMessageHandler,
+  markReadHandler,
 };
 

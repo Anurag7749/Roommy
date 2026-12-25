@@ -10,6 +10,7 @@ const router = Router();
 const discoveryLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: Number(process.env.DISCOVERY_RATE_LIMIT_MAX || 60),
+  keyGenerator: (req) => req.userId || req.ip,
   standardHeaders: true,
   legacyHeaders: false,
   handler: (req, res) => {

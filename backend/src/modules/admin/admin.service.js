@@ -1,6 +1,80 @@
 const prisma = require('../../lib/prisma');
-const { notFound } = require('../../lib/errors');
+const { notFound, conflict } = require('../../lib/errors');
 const { recordAudit } = require('../../lib/audit');
+const { emitToConversation } = require('../../realtime/socket');
+
+const REPORT_TRANSITIONS = Object.freeze({
+  OPEN: ['REVIEWING', 'RESOLVED', 'DISMISSED'],
+  REVIEWING: ['RESOLVED', 'DISMISSED'],
+  RESOLVED: [],
+  DISMISSED: [],
+});
+
+function canTransitionReport(fromStatus, toStatus) {
+  if (!fromStatus) return true;
+  const allowed = REPORT_TRANSITIONS[fromStatus] || [];
+  return allowed.includes(toStatus);
+}
+
+async function enrichReports(items) {
+  if (items.length === 0) return items;
+
+  const userIds = new Set();
+  const messageIds = new Set();
+  const groupIds = new Set();
+
+  for (const r of items) {
+    userIds.add(r.reporterId);
+    if (r.targetType === 'USER') userIds.add(r.targetId);
+    if (r.targetType === 'MESSAGE') messageIds.add(r.targetId);
+    if (r.targetType === 'GROUP') groupIds.add(r.targetId);
+  }
+
+  const [users, messages, groups] = await Promise.all([
+    userIds.size > 0 && prisma.user?.findMany
+      ? prisma.user.findMany({
+          where: { id: { in: [...userIds] } },
+          select: { id: true, profile: { select: { displayName: true } } },
+        })
+      : [],
+    messageIds.size > 0 && prisma.message?.findMany
+      ? prisma.message.findMany({
+          where: { id: { in: [...messageIds] } },
+          select: { id: true, body: true, moderationStatus: true, conversationId: true },
+        })
+      : [],
+    groupIds.size > 0 && prisma.group?.findMany
+      ? prisma.group.findMany({
+          where: { id: { in: [...groupIds] } },
+          select: { id: true, name: true, status: true },
+        })
+      : [],
+  ]);
+
+  const userMap = new Map(users.map((u) => [u.id, u.profile?.displayName || 'Unnamed user']));
+  const msgMap = new Map(messages.map((m) => [m.id, m]));
+  const groupMap = new Map(groups.map((g) => [g.id, g]));
+
+  return items.map((r) => {
+    let targetSummary = null;
+    if (r.targetType === 'USER') {
+      targetSummary = userMap.get(r.targetId) || 'Unknown user';
+    } else if (r.targetType === 'GROUP') {
+      const g = groupMap.get(r.targetId);
+      targetSummary = g ? `${g.name} (${g.status})` : 'Unknown group';
+    } else if (r.targetType === 'MESSAGE') {
+      const m = msgMap.get(r.targetId);
+      targetSummary = m
+        ? `${m.moderationStatus === 'REMOVED' ? '[Removed]' : m.body.slice(0, 120)} (${m.moderationStatus})`
+        : 'Message not found';
+    }
+    return {
+      ...r,
+      reporterName: userMap.get(r.reporterId) || 'Unknown user',
+      targetSummary,
+    };
+  });
+}
 
 async function listReportsQueue(actorId, { status, page = 1, limit = 20 }) {
   const where = status ? { status } : {};
@@ -28,6 +102,8 @@ async function listReportsQueue(actorId, { status, page = 1, limit = 20 }) {
     prisma.report.count({ where }),
   ]);
 
+  const enriched = await enrichReports(items);
+
   await recordAudit({
     actorId,
     action: 'ADMIN_REPORTS_VIEWED',
@@ -37,7 +113,7 @@ async function listReportsQueue(actorId, { status, page = 1, limit = 20 }) {
   });
 
   return {
-    items,
+    items: enriched,
     pagination: {
       page,
       limit,
@@ -49,10 +125,15 @@ async function listReportsQueue(actorId, { status, page = 1, limit = 20 }) {
 
 async function applyReportAction(actorId, reportId, { status, resolutionNote, messageModerationStatus }) {
   const now = new Date();
+  let moderatedConversation = null;
+
   const updated = await prisma.$transaction(async (tx) => {
     const existing = await tx.report.findUnique({ where: { id: reportId } });
     if (!existing) {
       throw notFound('Report not found');
+    }
+    if (!canTransitionReport(existing.status, status)) {
+      throw conflict(`Cannot transition report from ${existing.status} to ${status}`);
     }
 
     const report = await tx.report.update({
@@ -69,6 +150,19 @@ async function applyReportAction(actorId, reportId, { status, resolutionNote, me
         where: { id: existing.targetId },
         data: { moderationStatus: messageModerationStatus },
       });
+      if (tx.message.findUnique) {
+        const msg = await tx.message.findUnique({
+          where: { id: existing.targetId },
+          select: { id: true, conversationId: true },
+        });
+        if (msg) {
+          moderatedConversation = {
+            conversationId: msg.conversationId,
+            messageId: msg.id,
+            moderationStatus: messageModerationStatus,
+          };
+        }
+      }
     }
 
     await recordAudit(
@@ -90,18 +184,27 @@ async function applyReportAction(actorId, reportId, { status, resolutionNote, me
     return report;
   });
 
+  if (moderatedConversation) {
+    emitToConversation(moderatedConversation.conversationId, 'message:moderated', moderatedConversation);
+  }
+
   return { report: updated };
 }
 
-async function listAuditLogs({ page = 1, limit = 50 }) {
+async function listAuditLogs({ page = 1, limit = 50, action, resourceType }) {
   const skip = (page - 1) * limit;
+  const where = {
+    ...(action ? { action } : {}),
+    ...(resourceType ? { resourceType } : {}),
+  };
   const [items, total] = await Promise.all([
     prisma.auditLog.findMany({
+      where,
       orderBy: { timestamp: 'desc' },
       skip,
       take: limit,
     }),
-    prisma.auditLog.count(),
+    prisma.auditLog.count({ where }),
   ]);
 
   return {
@@ -116,8 +219,9 @@ async function listAuditLogs({ page = 1, limit = 50 }) {
 }
 
 module.exports = {
+  REPORT_TRANSITIONS,
+  canTransitionReport,
   listReportsQueue,
   applyReportAction,
   listAuditLogs,
 };
-

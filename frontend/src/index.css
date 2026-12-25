@@ -1,3 +1,219 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  /* Brand Palette (space-separated RGB for Tailwind opacity modifiers) */
+  --color-primary-rgb: 11 31 58;
+  --color-primary-hover-rgb: 19 46 84;
+  --color-primary-active-rgb: 7 20 38;
+  --color-primary-soft-rgb: 238 242 247;
+
+  --color-accent-rgb: 79 70 229;
+  --color-accent-hover-rgb: 67 56 202;
+  --color-accent-soft-rgb: 238 242 255;
+  --color-accent-border-rgb: 199 210 254;
+
+  /* Neutrals */
+  --color-bg-rgb: 246 247 250;
+  --color-surface-rgb: 255 255 255;
+  --color-surface-subtle-rgb: 250 251 253;
+  --color-surface-muted-rgb: 241 243 247;
+  --color-border-rgb: 228 231 238;
+  --color-border-strong-rgb: 203 210 222;
+
+  /* Text Ink */
+  --color-text-rgb: 11 31 58;
+  --color-text-secondary-rgb: 71 85 105;
+  --color-text-muted-rgb: 100 116 139;
+
+  /* Direct CSS convenience aliases */
+  --color-primary: #0b1f3a;
+  --color-primary-hover: #132e54;
+  --color-primary-active: #071426;
+  --color-primary-soft: #eef2f7;
+
+  --color-accent: #4f46e5;
+  --color-accent-hover: #4338ca;
+  --color-accent-soft: #eef2ff;
+  --color-accent-border: #c7d2fe;
+
+  --color-bg: #f6f7fa;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #fafbfd;
+  --color-surface-muted: #f1f3f7;
+  --color-border: #e4e7ee;
+  --color-border-strong: #cbd2de;
+
+  --color-text: #0b1f3a;
+  --color-text-secondary: #475569;
+  --color-text-muted: #64748b;
+
+  /* Semantic Status */
+  --color-success: #059669;
+  --color-success-bg: #ecfdf5;
+  --color-warning: #d97706;
+  --color-warning-bg: #fffbeb;
+  --color-danger: #dc2626;
+  --color-danger-bg: #fef2f2;
+  --color-info: #2563eb;
+  --color-info-bg: #eff6ff;
+
+  /* Shape & Elevation */
+  --radius-control: 0.625rem;
+  --radius-card: 1rem;
+  --radius-modal: 1.25rem;
+
+  --shadow-card: 0 1px 2px rgba(11, 31, 58, 0.04), 0 4px 12px rgba(11, 31, 58, 0.03);
+  --shadow-card-hover: 0 2px 6px rgba(11, 31, 58, 0.06), 0 10px 24px rgba(11, 31, 58, 0.06);
+  --shadow-popover: 0 8px 24px rgba(11, 31, 58, 0.1), 0 2px 6px rgba(11, 31, 58, 0.04);
+  --shadow-modal: 0 20px 48px rgba(11, 31, 58, 0.18), 0 4px 12px rgba(11, 31, 58, 0.08);
+}
+
+@layer base {
+  html {
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    min-height: 100vh;
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, h4 {
+    letter-spacing: -0.02em;
+    color: var(--color-text);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .rm-container {
+    @apply w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8;
+  }
+
+  .rm-container-narrow {
+    @apply w-full max-w-2xl mx-auto px-4 sm:px-6;
+  }
+
+  .rm-container-wide {
+    @apply w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8;
+  }
+
+  .rm-heading-xl {
+    @apply text-2xl sm:text-3xl font-bold tracking-tight text-ink;
+  }
+
+  .rm-heading-lg {
+    @apply text-xl font-semibold tracking-tight text-ink;
+  }
+
+  .rm-heading-md {
+    @apply text-base font-semibold text-ink;
+  }
+
+  .rm-body-muted {
+    @apply text-sm text-ink-secondary leading-relaxed;
+  }
+
+  .rm-label {
+    @apply block text-sm font-medium text-ink;
+  }
+
+  .rm-control {
+    @apply block w-full rounded-control border border-border-strong bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted transition-colors duration-150 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:bg-surface-muted disabled:opacity-70;
+  }
+
+  .rm-nav-link {
+    @apply inline-flex items-center gap-1.5 rounded-control px-3 py-2 text-sm font-medium text-ink-secondary transition-all duration-150 whitespace-nowrap hover:bg-navy-soft hover:text-ink focus-visible:ring-2 focus-visible:ring-accent;
+  }
+
+  .rm-nav-link-active {
+    @apply bg-navy text-white shadow-sm hover:bg-navy-hover hover:text-white;
+  }
+}
+
+@layer utilities {
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes rm-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes rm-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes rm-scale-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rm-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.rm-skeleton {
+  background: linear-gradient(90deg, #eceff4 25%, #f5f7fa 50%, #eceff4 75%);
+  background-size: 200% 100%;
+  animation: rm-shimmer 1.6s ease-in-out infinite;
+}
+
+.rm-animate-fade {
+  animation: rm-fade-in 150ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.rm-animate-scale {
+  animation: rm-scale-in 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.rm-animate-toast {
+  animation: rm-toast-in 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rm-skeleton,
+  .rm-animate-fade,
+  .rm-animate-scale,
+  .rm-animate-toast {
+    animation: none;
+  }
+}

@@ -1,15 +1,26 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import Layout from '../components/Layout';
+import ConfirmModal from '../components/ConfirmModal';
+import { CATEGORY_LABELS } from '../lib/constants';
 import api from '../lib/api';
 
-const CATEGORY_LABELS = [
-  ['lifestyle', 'Lifestyle', '35%'],
-  ['schedule', 'Schedule', '25%'],
-  ['location', 'Location', '15%'],
-  ['budget', 'Budget', '15%'],
-  ['moveTimeline', 'Move timeline', '10%'],
-];
+function formatBudget(budget) {
+  if (!budget || (budget.minMonthly === null && budget.maxMonthly === null)) return null;
+  const cur = budget.currency || 'INR';
+  if (budget.minMonthly !== null && budget.maxMonthly !== null) {
+    return `${cur} ${budget.minMonthly.toLocaleString()} – ${budget.maxMonthly.toLocaleString()}/mo`;
+  }
+  if (budget.minMonthly !== null) return `${cur} ${budget.minMonthly.toLocaleString()}+/mo`;
+  return `Up to ${cur} ${budget.maxMonthly.toLocaleString()}/mo`;
+}
+
+function formatMoveWindow(moveWindow) {
+  if (!moveWindow?.start && !moveWindow?.end) return null;
+  const start = moveWindow.start ? new Date(moveWindow.start).toLocaleDateString() : 'Flexible';
+  const end = moveWindow.end ? new Date(moveWindow.end).toLocaleDateString() : 'Flexible';
+  return `${start} – ${end}`;
+}
 
 export default function MatchDetail() {
   const { id } = useParams();
@@ -18,6 +29,8 @@ export default function MatchDetail() {
   const [error, setError] = useState('');
   const [requestStatus, setRequestStatus] = useState('');
   const [sendingRequest, setSendingRequest] = useState(false);
+  const [confirmBlock, setConfirmBlock] = useState(false);
+  const [blocking, setBlocking] = useState(false);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -31,10 +44,6 @@ export default function MatchDetail() {
       const res = await api.get(`/matches/${id}`);
       setMatch(res.data.match);
     } catch (err) {
-      if (err.response?.status === 401) {
-        navigate('/login');
-        return;
-      }
       setError(err.response?.data?.error?.message || 'Unable to load match details');
     } finally {
       setLoading(false);
@@ -47,7 +56,10 @@ export default function MatchDetail() {
     setError('');
     setRequestStatus('');
     try {
-      await api.post('/connections', { recipientId: match.candidate.userId });
+      const res = await api.post('/connections', { recipientId: match.candidate.userId });
+      setMatch((prev) =>
+        prev ? { ...prev, connection: { id: res.data.connection.id, status: res.data.connection.status, direction: 'OUTGOING' } } : prev,
+      );
       setRequestStatus('Connection request sent. Messaging unlocks only after they accept.');
     } catch (err) {
       setError(err.response?.data?.error?.message || 'Unable to send connection request');
@@ -56,8 +68,25 @@ export default function MatchDetail() {
     }
   }
 
+  async function handleBlockConfirm() {
+    if (!match?.candidate?.userId) return;
+    setBlocking(true);
+    try {
+      await api.post('/blocks', { blockedId: match.candidate.userId });
+      navigate('/matches');
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Unable to block user');
+      setBlocking(false);
+      setConfirmBlock(false);
+    }
+  }
+
+  const budgetLabel = match ? formatBudget(match.candidate.budget) : null;
+  const moveLabel = match ? formatMoveWindow(match.candidate.moveWindow) : null;
+
   return (
     <Layout
+      wide
       title={match ? match.candidate.displayName || 'Match details' : 'Match details'}
       subtitle="Transparent preference alignment breakdown. Contact details remain hidden."
     >
@@ -72,18 +101,22 @@ export default function MatchDetail() {
 
       {match ? (
         <div className="mt-6 space-y-6">
-          <div className="rounded-md bg-slate-50 border border-slate-200 p-4 flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm text-slate-700">
+          <div className="rounded-md bg-slate-50 border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-slate-800">
                 {match.candidate.occupationType || 'Occupation not shared'}
               </p>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-600">
                 {match.candidate.location
                   ? [match.candidate.location.areaId, match.candidate.location.cityId].filter(Boolean).join(', ')
                   : 'Broad area not provided'}
               </p>
+              <div className="flex flex-wrap gap-3 text-xs text-slate-600 pt-1">
+                {budgetLabel ? <span>Budget: <strong>{budgetLabel}</strong></span> : null}
+                {moveLabel ? <span>Move window: <strong>{moveLabel}</strong></span> : null}
+              </div>
             </div>
-            <div className="text-right">
+            <div className="sm:text-right">
               <p className="text-2xl font-bold text-slate-900">
                 {match.score !== null ? `${Math.round(match.score)}` : '—'}
                 <span className="text-xs font-normal text-slate-500"> / 100</span>
@@ -91,6 +124,11 @@ export default function MatchDetail() {
               <p className="text-xs text-slate-500">
                 Coverage: {match.coverage}% · Model {match.scoreVersion}
               </p>
+              {match.isStale ? (
+                <span className="mt-1 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                  Stale data (0.7× factor)
+                </span>
+              ) : null}
             </div>
           </div>
 
@@ -142,38 +180,40 @@ export default function MatchDetail() {
             </section>
           ) : null}
 
-          {match.alignments?.length > 0 ? (
-            <section>
-              <h2 className="text-sm font-semibold text-emerald-800">Alignments</h2>
-              <ul className="mt-1 list-disc list-inside text-sm text-slate-700 space-y-1">
-                {match.alignments.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {match.alignments?.length > 0 ? (
+              <section className="rounded-md bg-emerald-50/60 border border-emerald-200/70 p-4">
+                <h2 className="text-sm font-semibold text-emerald-900">Alignments</h2>
+                <ul className="mt-1 list-disc list-inside text-sm text-slate-700 space-y-1">
+                  {match.alignments.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
 
-          {match.differences?.length > 0 ? (
-            <section>
-              <h2 className="text-sm font-semibold text-amber-800">Differences</h2>
-              <ul className="mt-1 list-disc list-inside text-sm text-slate-700 space-y-1">
-                {match.differences.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
+            {match.differences?.length > 0 ? (
+              <section className="rounded-md bg-amber-50/60 border border-amber-200/70 p-4">
+                <h2 className="text-sm font-semibold text-amber-900">Differences</h2>
+                <ul className="mt-1 list-disc list-inside text-sm text-slate-700 space-y-1">
+                  {match.differences.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
 
-          {match.unknowns?.length > 0 ? (
-            <section>
-              <h2 className="text-sm font-semibold text-slate-700">Unknown or unverified fields</h2>
-              <ul className="mt-1 list-disc list-inside text-sm text-slate-600 space-y-1">
-                {match.unknowns.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
+            {match.unknowns?.length > 0 ? (
+              <section className="rounded-md bg-slate-50 border border-slate-200 p-4">
+                <h2 className="text-sm font-semibold text-slate-800">Unknown or unverified</h2>
+                <ul className="mt-1 list-disc list-inside text-sm text-slate-600 space-y-1">
+                  {match.unknowns.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+          </div>
 
           {match.candidate.scheduleSummary?.length > 0 ? (
             <section>
@@ -196,15 +236,31 @@ export default function MatchDetail() {
             </p>
           ) : null}
 
-          <div className="flex gap-3">
-            <button
-              type="button"
-              disabled={sendingRequest}
-              onClick={handleConnect}
-              className="rounded-md bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
-            >
-              {sendingRequest ? 'Sending...' : 'Send connection request'}
-            </button>
+          <div className="flex flex-wrap gap-3">
+            {match.connection?.status === 'ACCEPTED' && match.connection.conversationId ? (
+              <Link
+                to={`/chat/${match.connection.conversationId}`}
+                className="rounded-md bg-slate-900 px-4 py-2 text-sm font-semibold text-white"
+              >
+                Open chat
+              </Link>
+            ) : match.connection?.status === 'PENDING' ? (
+              <Link
+                to="/connections"
+                className="rounded-md bg-amber-100 border border-amber-300 px-4 py-2 text-sm font-semibold text-amber-900"
+              >
+                {match.connection.direction === 'INCOMING' ? 'Respond to request' : 'Request pending'}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                disabled={sendingRequest}
+                onClick={handleConnect}
+                className="rounded-md bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+              >
+                {sendingRequest ? 'Sending...' : 'Send connection request'}
+              </button>
+            )}
             <Link
               to="/connections"
               className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700"
@@ -213,20 +269,13 @@ export default function MatchDetail() {
             </Link>
             <button
               type="button"
-              onClick={async () => {
-                try {
-                  await api.post('/blocks', { blockedId: match.candidate.userId });
-                  navigate('/matches');
-                } catch (err) {
-                  setError(err.response?.data?.error?.message || 'Unable to block user');
-                }
-              }}
+              onClick={() => setConfirmBlock(true)}
               className="rounded-md border border-red-300 px-4 py-2 text-sm font-medium text-red-700"
             >
               Block
             </button>
             <Link
-              to="/safety"
+              to={`/safety?targetType=USER&targetId=${encodeURIComponent(match.candidate.userId)}&label=${encodeURIComponent(match.candidate.displayName || 'User')}`}
               className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-600"
             >
               Report
@@ -239,7 +288,16 @@ export default function MatchDetail() {
           </p>
         </div>
       ) : null}
+
+      <ConfirmModal
+        open={confirmBlock}
+        title={`Block ${match?.candidate?.displayName || 'this user'}?`}
+        description="Blocking immediately revokes any active connection, closes shared chat, revokes contact-sharing consent, and hides you from each other in discovery."
+        confirmLabel="Block user"
+        busy={blocking}
+        onConfirm={handleBlockConfirm}
+        onCancel={() => setConfirmBlock(false)}
+      />
     </Layout>
   );
 }
-

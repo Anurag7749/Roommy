@@ -15,6 +15,12 @@ const scheduleIdParamSchema = z
   })
   .strict();
 
+const peerIdParamSchema = z
+  .object({
+    peerId: z.string().uuid('Invalid peer ID'),
+  })
+  .strict();
+
 const timezoneSchema = z
   .string()
   .trim()
@@ -68,5 +74,6 @@ module.exports = {
   createScheduleSchema,
   updateScheduleSchema,
   scheduleIdParamSchema,
+  peerIdParamSchema,
   isValidTimeZone,
 };

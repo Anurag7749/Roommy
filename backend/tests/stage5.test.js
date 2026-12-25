@@ -140,8 +140,9 @@ describe('Groups pairwise scoring & membership isolation (BR-08 / PRD-AC-06 / TR
   });
 
   it('marks member LEFT when leaving group', async () => {
-    vi.spyOn(prisma.groupMember, 'findUnique').mockResolvedValue({ groupId: 'g-1', userId: 'u-2', status: 'ACTIVE' });
+    vi.spyOn(prisma.groupMember, 'findUnique').mockResolvedValue({ groupId: 'g-1', userId: 'u-2', status: 'ACTIVE', role: 'MEMBER' });
     const updateSpy = vi.spyOn(prisma.groupMember, 'update').mockResolvedValue({});
+    vi.spyOn(prisma.groupMember, 'findMany').mockResolvedValue([{ userId: 'u-owner', role: 'OWNER', status: 'ACTIVE' }]);
 
     const res = await leaveGroup('u-2', 'g-1');
     expect(res).toEqual({ left: true });

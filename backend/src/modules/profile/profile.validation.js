@@ -1,6 +1,7 @@
 const { z } = require('zod');
 
 const visibilitySchema = z.enum(['PUBLIC', 'PRIVATE', 'HIDDEN']);
+const scheduleVisibilitySchema = z.enum(['SUMMARY', 'CONNECTIONS', 'HIDDEN']);
 const accountStatusUpdateSchema = z.enum(['ACTIVE', 'PAUSED']);
 
 const displayNameSchema = z
@@ -11,20 +12,23 @@ const displayNameSchema = z
 
 const bioSchema = z.string().trim().max(500, 'Bio must be at most 500 characters');
 
-const occupationTypeSchema = z
-  .string()
-  .trim()
-  .max(100, 'Occupation type must be at most 100 characters')
-  .refine((value) => value === '' || value.length >= 2, {
-    message: 'Occupation type must be at least 2 characters',
-  });
+const optionalTextSchema = (label) =>
+  z
+    .string()
+    .trim()
+    .max(100, `${label} must be at most 100 characters`)
+    .refine((value) => value === '' || value.length >= 2, {
+      message: `${label} must be at least 2 characters`,
+    });
 
 const updateProfileSchema = z
   .object({
     displayName: displayNameSchema.optional(),
     bio: bioSchema.optional(),
-    occupationType: occupationTypeSchema.optional(),
+    occupationType: optionalTextSchema('Occupation type').optional(),
+    currentCity: optionalTextSchema('Current city').nullable().optional(),
     visibility: visibilitySchema.optional(),
+    scheduleVisibility: scheduleVisibilitySchema.optional(),
     status: accountStatusUpdateSchema.optional(),
   })
   .strict()
@@ -32,4 +36,4 @@ const updateProfileSchema = z
     message: 'At least one profile field is required',
   });
 
-module.exports = { updateProfileSchema, visibilitySchema, accountStatusUpdateSchema };
+module.exports = { updateProfileSchema, visibilitySchema, scheduleVisibilitySchema, accountStatusUpdateSchema };

@@ -9,6 +9,15 @@ async function createGroupHandler(req, res, next) {
   }
 }
 
+async function updateGroupHandler(req, res, next) {
+  try {
+    const group = await groupsService.updateGroup(req.userId, req.params.id, req.body);
+    return res.json({ group });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 async function listGroupsHandler(req, res, next) {
   try {
     const groups = await groupsService.listMyGroups(req.userId);
@@ -45,6 +54,15 @@ async function joinHandler(req, res, next) {
   }
 }
 
+async function declineInviteHandler(req, res, next) {
+  try {
+    const result = await groupsService.declineGroupInvite(req.userId, req.params.id);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
 async function leaveHandler(req, res, next) {
   try {
     const result = await groupsService.leaveGroup(req.userId, req.params.id);
@@ -54,12 +72,23 @@ async function leaveHandler(req, res, next) {
   }
 }
 
+async function removeMemberHandler(req, res, next) {
+  try {
+    const result = await groupsService.removeGroupMember(req.userId, req.params.id, req.params.userId);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   createGroupHandler,
+  updateGroupHandler,
   listGroupsHandler,
   getGroupDetailHandler,
   inviteHandler,
   joinHandler,
+  declineInviteHandler,
   leaveHandler,
+  removeMemberHandler,
 };
-

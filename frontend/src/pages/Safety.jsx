@@ -1,69 +1,148 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
+import ConfirmModal from '../components/ConfirmModal';
+import PasswordInput, { PasswordStrengthMeter } from '../components/auth/PasswordInput';
+import { useAuth } from '../context/AuthContext';
 import api from '../lib/api';
+import {
+  AlertCircleIcon,
+  Badge,
+  BanIcon,
+  Button,
+  Card,
+  CheckCircleIcon,
+  FlagIcon,
+  FormField,
+  Input,
+  LockIcon,
+  Select,
+  ShieldIcon,
+  SkeletonCard,
+  Textarea,
+  useToast,
+} from '../components/ui';
+
+const REPORT_CATEGORIES = ['Harassment', 'Spam', 'Scam or money request', 'Fake profile', 'Inappropriate content', 'Other'];
+
+const SAFETY_GUIDELINES = [
+  {
+    title: 'Never send money or deposits early',
+    body: 'ROOMMY never processes rent, brokerage, or deposits. Meet in person or on video first and verify housing independently before any financial commitment.',
+  },
+  {
+    title: 'Meet in public places first',
+    body: 'Arrange first introductions at a café, campus hub, or other busy public location during daylight hours, and let a friend know where you are going.',
+  },
+  {
+    title: 'Keep contact info private until ready',
+    body: 'Use ROOMMY’s private chat after mutual acceptance. Share email or phone only when comfortable, and remember revoking consent cannot retract details already seen.',
+  },
+  {
+    title: 'Verify identity & tenancy independently',
+    body: 'Compatibility scores reflect declared preferences—not background checks or tenancy guarantees. Ask clear questions and review lease terms carefully.',
+  },
+  {
+    title: 'Block & report red flags immediately',
+    body: 'Blocking instantly revokes connections, closes chat, and hides both profiles. Submit a report whenever someone pressures you, misrepresents themselves, or behaves abusively.',
+  },
+];
 
 export default function Safety() {
+  const [searchParams] = useSearchParams();
+  const { setUser } = useAuth();
+  const toast = useToast();
+  const navigate = useNavigate();
+
+  const initialTab = searchParams.get('tab') || (searchParams.get('targetId') ? 'safety' : 'safety');
+  const [tab, setTab] = useState(initialTab);
+
+  // Safety / Blocks / Reports
   const [blocks, setBlocks] = useState([]);
   const [reports, setReports] = useState([]);
-  const [targetType, setTargetType] = useState('USER');
-  const [targetId, setTargetId] = useState('');
+  const [connections, setConnections] = useState([]);
+  const [targetType, setTargetType] = useState(searchParams.get('targetType') || 'USER');
+  const [targetId, setTargetId] = useState(searchParams.get('targetId') || '');
+  const [targetLabel, setTargetLabel] = useState(searchParams.get('label') || '');
   const [category, setCategory] = useState('');
   const [details, setDetails] = useState('');
   const [blockInput, setBlockInput] = useState('');
+  const [pendingBlockId, setPendingBlockId] = useState(null);
+  const [blocking, setBlocking] = useState(false);
+
+  // Security / Sessions / Password / Verification
+  const [sessions, setSessions] = useState([]);
+  const [verification, setVerification] = useState(null);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [changingPass, setChangingPass] = useState(false);
+  const [confirmRevokeAll, setConfirmRevokeAll] = useState(false);
+
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const navigate = useNavigate();
 
   useEffect(() => {
-    loadSafety();
+    loadAll();
   }, []);
 
-  async function loadSafety() {
+  async function loadAll() {
+    setLoading(true);
     setError('');
     try {
-      const [blocksRes, reportsRes] = await Promise.all([api.get('/blocks'), api.get('/reports/mine')]);
+      const [blocksRes, reportsRes, connsRes, sessRes, verRes] = await Promise.all([
+        api.get('/blocks'),
+        api.get('/reports/mine'),
+        api.get('/connections'),
+        api.get('/auth/sessions'),
+        api.get('/auth/verification'),
+      ]);
       setBlocks(blocksRes.data.blocks || []);
       setReports(reportsRes.data.reports || []);
+      setConnections(
+        (connsRes.data.connections || []).filter((c) => c.status === 'ACCEPTED' || c.status === 'PENDING'),
+      );
+      setSessions(sessRes.data.sessions || []);
+      setVerification(verRes.data.verification || null);
     } catch (err) {
-      if (err.response?.status === 401) {
-        navigate('/login');
-        return;
-      }
-      setError(err.response?.data?.error?.message || 'Unable to load safety settings');
+      setError(err.response?.data?.error?.message || 'Unable to load Safety & Trust Centre.');
+    } finally {
+      setLoading(false);
     }
   }
 
-  async function handleBlock(event) {
-    event.preventDefault();
+  async function handleConfirmBlock() {
+    if (!pendingBlockId) return;
+    setBlocking(true);
     setError('');
-    setNotice('');
     try {
-      await api.post('/blocks', { blockedId: blockInput.trim() });
+      await api.post('/blocks', { blockedId: pendingBlockId });
       setBlockInput('');
-      setNotice('User blocked. Any active connections and contact sharing with them have been revoked.');
-      await loadSafety();
+      setPendingBlockId(null);
+      toast.info('User blocked. Active connections, chats, and contact sharing were revoked.');
+      await loadAll();
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Unable to block user');
+      setError(err.response?.data?.error?.message || 'Unable to block user.');
+      setPendingBlockId(null);
+    } finally {
+      setBlocking(false);
     }
   }
 
   async function handleUnblock(blockedId) {
     setError('');
-    setNotice('');
     try {
       await api.delete(`/blocks/${blockedId}`);
-      setNotice('User unblocked.');
-      await loadSafety();
+      toast.success('User unblocked.');
+      await loadAll();
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Unable to unblock user');
+      setError(err.response?.data?.error?.message || 'Unable to unblock user.');
     }
   }
 
   async function handleReport(event) {
     event.preventDefault();
     setError('');
-    setNotice('');
     try {
       await api.post('/reports', {
         targetType,
@@ -72,125 +151,477 @@ export default function Safety() {
         details: details.trim() || null,
       });
       setTargetId('');
+      setTargetLabel('');
       setCategory('');
       setDetails('');
-      setNotice('Report submitted to the moderation queue.');
-      await loadSafety();
+      toast.success('Report submitted to the audited moderation queue.');
+      await loadAll();
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Unable to submit report');
+      setError(err.response?.data?.error?.message || 'Unable to submit report.');
     }
   }
 
+  async function handleRevokeSession(session) {
+    setError('');
+    try {
+      await api.delete(`/auth/sessions/${session.id}`);
+      if (session.isCurrent) {
+        setUser(null);
+        navigate('/login', { replace: true });
+        return;
+      }
+      toast.success('Session signed out.');
+      await loadAll();
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Unable to revoke session.');
+    }
+  }
+
+  async function handleRevokeOthers() {
+    setError('');
+    try {
+      const res = await api.post('/auth/sessions/revoke-others');
+      setConfirmRevokeAll(false);
+      toast.success(`Signed out ${res.data.revokedCount} other active session(s).`);
+      await loadAll();
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Unable to revoke other sessions.');
+      setConfirmRevokeAll(false);
+    }
+  }
+
+  async function handleChangePassword(event) {
+    event.preventDefault();
+    setError('');
+    if (newPassword.length < 8) {
+      setError('New password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('New passwords do not match.');
+      return;
+    }
+    setChangingPass(true);
+    try {
+      const res = await api.post('/auth/change-password', {
+        currentPassword,
+        newPassword,
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      toast.success(
+        `Password updated. ${res.data.revokedOtherSessions} other session(s) signed out.`,
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Unable to change password.');
+    } finally {
+      setChangingPass(false);
+    }
+  }
+
+  const tabs = [
+    { key: 'safety', label: 'Block & Report', Icon: FlagIcon },
+    { key: 'security', label: 'Account Security & Sessions', Icon: LockIcon },
+    { key: 'verification', label: 'Verification', Icon: CheckCircleIcon },
+    { key: 'guidelines', label: 'Safety Guidelines', Icon: ShieldIcon },
+  ];
+
   return (
     <Layout
-      title="Safety & reporting"
-      subtitle="Block users to immediately stop new contact and restrict visibility, or submit a report for moderation review."
+      wide
+      title="Safety & Trust Centre"
+      subtitle="Manage blocks, reports, active sessions, account security, and privacy controls—all enforced directly on the backend."
     >
-      {error ? <p className="mt-4 text-sm text-red-600">{error}</p> : null}
-      {notice ? (
-        <p className="mt-4 rounded-md bg-emerald-50 border border-emerald-200 px-3 py-2 text-sm text-emerald-800">
-          {notice}
-        </p>
+      {/* Tabs */}
+      <div className="mt-5 flex flex-wrap gap-2 border-b border-border pb-3">
+        {tabs.map(({ key, label, Icon }) => {
+          const active = tab === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              className={`inline-flex items-center gap-1.5 rounded-control px-3 py-2 text-xs font-semibold transition-colors ${
+                active ? 'bg-navy text-white' : 'bg-surface-subtle text-ink-secondary hover:bg-navy-soft hover:text-ink'
+              }`}
+            >
+              <Icon size={14} />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {error ? (
+        <div role="alert" className="mt-4 flex items-start gap-2 rounded-control border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <AlertCircleIcon size={17} className="mt-0.5 text-red-600" />
+          <span>{error}</span>
+        </div>
       ) : null}
 
-      <section className="mt-6 space-y-3">
-        <h2 className="text-base font-semibold text-slate-900">Blocked users</h2>
-        <form onSubmit={handleBlock} className="flex gap-2">
-          <input
-            type="text"
-            required
-            placeholder="User UUID to block"
-            value={blockInput}
-            onChange={(e) => setBlockInput(e.target.value)}
-            className="flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm"
-          />
-          <button type="submit" className="rounded-md bg-red-700 px-4 py-2 text-sm font-medium text-white">
-            Block
-          </button>
-        </form>
-        {blocks.length === 0 ? (
-          <p className="text-sm text-slate-500">You have not blocked anyone.</p>
-        ) : (
-          <ul className="space-y-2">
-            {blocks.map((b) => (
-              <li key={b.id} className="flex items-center justify-between rounded-md border border-slate-200 px-4 py-2.5 text-sm">
-                <span>
-                  {b.displayName} <span className="text-xs text-slate-400">({b.blockedId})</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleUnblock(b.blockedId)}
-                  className="text-xs font-medium text-slate-700 hover:underline"
+      {loading ? (
+        <div className="mt-6 space-y-4">
+          <SkeletonCard />
+          <SkeletonCard />
+        </div>
+      ) : (
+        <div className="mt-6 space-y-6">
+          {/* Tab 1: Block & Report */}
+          {tab === 'safety' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Blocks */}
+              <Card padding="md" className="lg:col-span-5 space-y-4">
+                <div className="flex items-center gap-2">
+                  <BanIcon size={17} className="text-red-600" />
+                  <h2 className="text-base font-semibold text-navy">Blocked users ({blocks.length})</h2>
+                </div>
+                <p className="text-xs text-ink-secondary">
+                  Blocking immediately revokes connections, closes shared chat, withdraws contact consent, and hides both profiles.
+                </p>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (blockInput.trim()) setPendingBlockId(blockInput.trim());
+                  }}
+                  className="flex flex-col sm:flex-row gap-2"
                 >
-                  Unblock
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+                  {connections.length > 0 ? (
+                    <select
+                      value={blockInput}
+                      onChange={(e) => setBlockInput(e.target.value)}
+                      className="rm-control flex-1"
+                    >
+                      <option value="">Select connected/pending user...</option>
+                      {connections.map((c) => (
+                        <option key={c.peer.userId} value={c.peer.userId}>
+                          {c.peer.displayName || 'Unnamed user'}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <Input
+                      type="text"
+                      placeholder="User UUID to block"
+                      value={blockInput}
+                      onChange={(e) => setBlockInput(e.target.value)}
+                      className="flex-1"
+                    />
+                  )}
+                  <Button type="submit" variant="danger" size="sm" disabled={!blockInput.trim()}>
+                    Block
+                  </Button>
+                </form>
 
-      <section className="mt-8 pt-6 border-t border-slate-200 space-y-3">
-        <h2 className="text-base font-semibold text-slate-900">Submit a report</h2>
-        <form onSubmit={handleReport} className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <select
-              value={targetType}
-              onChange={(e) => setTargetType(e.target.value)}
-              className="rounded-md border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option value="USER">Profile / User</option>
-              <option value="MESSAGE">Message</option>
-              <option value="GROUP">Group</option>
-            </select>
-            <input
-              type="text"
-              required
-              placeholder="Target UUID"
-              value={targetId}
-              onChange={(e) => setTargetId(e.target.value)}
-              className="rounded-md border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <input
-            type="text"
-            required
-            placeholder="Category (e.g. Harassment, Spam, Scam)"
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            className="block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-          />
-          <textarea
-            rows={3}
-            placeholder="Additional details (optional)"
-            value={details}
-            onChange={(e) => setDetails(e.target.value)}
-            className="block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-          />
-          <button type="submit" className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white">
-            Submit report
-          </button>
-        </form>
-      </section>
+                {blocks.length === 0 ? (
+                  <p className="text-xs text-ink-muted py-2">You have not blocked anyone.</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {blocks.map((b) => (
+                      <li
+                        key={b.id}
+                        className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-subtle px-3.5 py-2.5 text-sm"
+                      >
+                        <span className="font-medium text-navy truncate">{b.displayName}</span>
+                        <Button variant="secondary" size="sm" onClick={() => handleUnblock(b.blockedId)}>
+                          Unblock
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Card>
 
-      <section className="mt-8 pt-6 border-t border-slate-200 space-y-2">
-        <h2 className="text-base font-semibold text-slate-900">Your submitted reports</h2>
-        {reports.length === 0 ? (
-          <p className="text-sm text-slate-500">No reports submitted.</p>
-        ) : (
-          <ul className="space-y-2">
-            {reports.map((r) => (
-              <li key={r.id} className="rounded-md border border-slate-200 px-4 py-2.5 text-sm flex justify-between">
-                <span>
-                  {r.targetType} · {r.category}
-                </span>
-                <span className="text-xs font-medium text-slate-600">{r.status}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+              {/* Report Submission & History */}
+              <div className="lg:col-span-7 space-y-5">
+                <Card padding="md" className="space-y-4">
+                  <div className="flex items-center gap-2">
+                    <FlagIcon size={17} className="text-accent" />
+                    <h2 className="text-base font-semibold text-navy">Submit a report</h2>
+                  </div>
+                  {targetLabel ? (
+                    <div className="rounded-control border border-accent-border bg-accent-soft px-3 py-2 text-xs text-navy">
+                      Reporting: <strong>{targetLabel}</strong> ({targetType})
+                    </div>
+                  ) : null}
+
+                  <form onSubmit={handleReport} className="space-y-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <FormField id="rep-type" label="Target type">
+                        <Select id="rep-type" value={targetType} onChange={(e) => setTargetType(e.target.value)}>
+                          <option value="USER">Profile / User</option>
+                          <option value="MESSAGE">Message</option>
+                          <option value="GROUP">Group</option>
+                        </Select>
+                      </FormField>
+                      <FormField id="rep-id" label="Target UUID" required>
+                        <Input
+                          id="rep-id"
+                          type="text"
+                          required
+                          placeholder="Prefilled from Match / Chat / Connections"
+                          value={targetId}
+                          onChange={(e) => setTargetId(e.target.value)}
+                        />
+                      </FormField>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="rep-cat" className="rm-label">Reason category *</label>
+                      <div className="flex flex-wrap gap-1.5 mb-1.5">
+                        {REPORT_CATEGORIES.map((cat) => (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setCategory(cat)}
+                            className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                              category === cat
+                                ? 'border-navy bg-navy text-white'
+                                : 'border-border bg-surface-subtle text-ink-secondary hover:bg-navy-soft'
+                            }`}
+                          >
+                            {cat}
+                          </button>
+                        ))}
+                      </div>
+                      <Input
+                        id="rep-cat"
+                        type="text"
+                        required
+                        placeholder="Category"
+                        value={category}
+                        onChange={(e) => setCategory(e.target.value)}
+                      />
+                    </div>
+
+                    <FormField id="rep-details" label="Details (optional)">
+                      <Textarea
+                        id="rep-details"
+                        rows={3}
+                        maxLength={1000}
+                        placeholder="Describe what happened so moderators can review."
+                        value={details}
+                        onChange={(e) => setDetails(e.target.value)}
+                      />
+                    </FormField>
+
+                    <Button type="submit">Submit report</Button>
+                  </form>
+                </Card>
+
+                <Card padding="md" className="space-y-3">
+                  <h3 className="text-sm font-semibold text-navy">Your submitted reports ({reports.length})</h3>
+                  {reports.length === 0 ? (
+                    <p className="text-xs text-ink-muted">No reports submitted.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {reports.map((r) => (
+                        <li
+                          key={r.id}
+                          className="rounded-control border border-border bg-surface-subtle px-3.5 py-2.5 text-sm flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <div>
+                            <p className="font-medium text-navy">{r.targetType} · {r.category}</p>
+                            <p className="text-[11px] text-ink-muted">
+                              Submitted {new Date(r.createdAt).toLocaleDateString()}
+                            </p>
+                          </div>
+                          <Badge variant={r.status === 'RESOLVED' ? 'success' : r.status === 'OPEN' ? 'warning' : 'neutral'}>
+                            {r.status}
+                          </Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Tab 2: Account Security & Sessions */}
+          {tab === 'security' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Active Sessions */}
+              <Card padding="md" className="lg:col-span-7 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-navy">Active sessions ({sessions.length})</h2>
+                    <p className="text-xs text-ink-muted">
+                      Opaque server-side sessions stored as SHA-256 hashes in PostgreSQL. Tokens are never exposed.
+                    </p>
+                  </div>
+                  {sessions.length > 1 ? (
+                    <Button variant="danger-outline" size="sm" onClick={() => setConfirmRevokeAll(true)}>
+                      Sign out other devices
+                    </Button>
+                  ) : null}
+                </div>
+
+                <ul className="space-y-2.5">
+                  {sessions.map((s) => (
+                    <li
+                      key={s.id}
+                      className="rounded-control border border-border bg-surface-subtle px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-navy">Session {s.id.slice(0, 8)}…</span>
+                          {s.isCurrent ? <Badge variant="success">Current device</Badge> : null}
+                        </div>
+                        <p className="text-xs text-ink-muted">
+                          Started {new Date(s.createdAt).toLocaleString()} · Expires {new Date(s.expiresAt).toLocaleDateString()}
+                        </p>
+                      </div>
+                      <Button variant="secondary" size="sm" onClick={() => handleRevokeSession(s)}>
+                        {s.isCurrent ? 'Sign out' : 'Revoke'}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+
+              {/* Change Password */}
+              <Card padding="md" className="lg:col-span-5 space-y-4">
+                <div>
+                  <h2 className="text-base font-semibold text-navy">Change password</h2>
+                  <p className="text-xs text-ink-muted">
+                    Updating your password revokes all other active sessions immediately.
+                  </p>
+                </div>
+
+                <form onSubmit={handleChangePassword} className="space-y-3.5">
+                  <FormField id="sec-cur" label="Current password" required>
+                    <PasswordInput
+                      id="sec-cur"
+                      autoComplete="current-password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                    />
+                  </FormField>
+                  <FormField id="sec-new" label="New password" required>
+                    <PasswordInput
+                      id="sec-new"
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                    />
+                    <PasswordStrengthMeter password={newPassword} />
+                  </FormField>
+                  <FormField id="sec-confirm" label="Confirm new password" required>
+                    <PasswordInput
+                      id="sec-confirm"
+                      autoComplete="new-password"
+                      value={confirmNewPassword}
+                      onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    />
+                  </FormField>
+                  <Button type="submit" fullWidth loading={changingPass}>
+                    Update password
+                  </Button>
+                </form>
+              </Card>
+            </div>
+          ) : null}
+
+          {/* Tab 3: Verification Status */}
+          {tab === 'verification' ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Card padding="md" className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-navy">Email verification</h2>
+                    <Badge variant={verification?.emailVerified ? 'success' : 'warning'}>
+                      {verification?.emailVerified ? 'Verified' : 'Pending'}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-ink-secondary">
+                    {verification?.emailVerified
+                      ? `Verified on ${new Date(verification.emailVerifiedAt).toLocaleDateString()}.`
+                      : 'Live email OTP/link delivery is awaiting production email provider configuration.'}
+                  </p>
+                </Card>
+
+                <Card padding="md" className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-navy">Phone verification</h2>
+                    <Badge variant={verification?.phoneVerified ? 'success' : 'warning'}>
+                      {verification?.phoneVerified ? 'Verified' : 'Pending'}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-ink-secondary">
+                    {verification?.phoneVerified
+                      ? `Verified on ${new Date(verification.phoneVerifiedAt).toLocaleDateString()}.`
+                      : 'Live SMS OTP verification is awaiting production SMS provider configuration.'}
+                  </p>
+                </Card>
+              </div>
+
+              <div className="rounded-control border border-border bg-surface-subtle p-4 text-xs text-ink-secondary space-y-1">
+                <p className="font-semibold text-navy">Privacy-first verification design</p>
+                <p>
+                  ROOMMY stores only verification metadata (type, status, check/expiry timestamps)—never raw identity documents or provider secrets.
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Tab 4: Safety Guidelines */}
+          {tab === 'guidelines' ? (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {SAFETY_GUIDELINES.map((tip) => (
+                  <Card key={tip.title} padding="md" className="space-y-1.5">
+                    <h2 className="text-sm font-semibold text-navy">{tip.title}</h2>
+                    <p className="text-xs leading-relaxed text-ink-secondary">{tip.body}</p>
+                  </Card>
+                ))}
+              </div>
+
+              <Card padding="md" className="bg-surface-subtle flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-navy">Privacy &amp; visibility controls</p>
+                  <p className="text-xs text-ink-secondary">
+                    Pause discovery, adjust schedule visibility, or permanently delete your account anytime.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Link to="/profile" className="rounded-control bg-navy px-3 py-1.5 text-xs font-semibold text-white">
+                    Profile &amp; visibility
+                  </Link>
+                  <Link to="/schedule" className="rounded-control border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink">
+                    Schedule privacy
+                  </Link>
+                  <Link to="/connections" className="rounded-control border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink">
+                    Contact consent
+                  </Link>
+                </div>
+              </Card>
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      <ConfirmModal
+        open={Boolean(pendingBlockId)}
+        title="Block this user?"
+        description="Blocking immediately revokes any active connection, closes shared chat, withdraws contact sharing, and prevents future requests."
+        confirmLabel="Block user"
+        busy={blocking}
+        onConfirm={handleConfirmBlock}
+        onCancel={() => setPendingBlockId(null)}
+      />
+
+      <ConfirmModal
+        open={confirmRevokeAll}
+        title="Sign out all other devices?"
+        description="This immediately revokes every other active session and disconnects their live chat sockets."
+        confirmLabel="Sign out others"
+        busy={false}
+        onConfirm={handleRevokeOthers}
+        onCancel={() => setConfirmRevokeAll(false)}
+      />
     </Layout>
   );
 }
-

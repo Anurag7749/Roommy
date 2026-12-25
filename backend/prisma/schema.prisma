@@ -19,6 +19,12 @@ enum ProfileVisibility {
   HIDDEN
 }
 
+enum ScheduleVisibility {
+  SUMMARY
+  CONNECTIONS
+  HIDDEN
+}
+
 enum PreferenceLevel {
   MUST
   PREFERRED
@@ -136,7 +142,9 @@ model UserProfile {
   displayName         String?           @map("display_name")
   bio                 String?
   occupationType      String?           @map("occupation_type")
-  visibility          ProfileVisibility @default(PUBLIC)
+  currentCity         String?           @map("current_city")
+  visibility          ProfileVisibility  @default(PUBLIC)
+  scheduleVisibility  ScheduleVisibility @default(SUMMARY) @map("schedule_visibility")
   moveWindowStart     DateTime?         @map("move_window_start")
   moveWindowEnd       DateTime?         @map("move_window_end")
   moveFlexibilityDays Int?              @map("move_flexibility_days")
@@ -147,6 +155,7 @@ model UserProfile {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([visibility])
+  @@index([visibility, freshnessUpdatedAt])
   @@index([moveWindowStart, moveWindowEnd])
 }
 
@@ -163,6 +172,7 @@ model LifestylePreference {
 
   @@index([userId])
   @@index([category])
+  @@index([userId, category])
 }
 
 model LocationPreference {
@@ -224,6 +234,7 @@ model Session {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([status, expiresAt])
 }
 
 model PasswordReset {
@@ -238,6 +249,7 @@ model PasswordReset {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([status, expiresAt])
 }
 
 model Match {
@@ -288,17 +300,21 @@ model ConnectionRequest {
   @@index([senderId, status])
   @@index([recipientId, status])
   @@index([senderId, recipientId])
+  @@index([status, expiresAt])
 }
 
 model Conversation {
-  id           String             @id @default(uuid()) @db.Uuid
-  connectionId String             @unique @map("connection_id") @db.Uuid
-  status       ConversationStatus @default(ACTIVE)
-  createdAt    DateTime           @default(now()) @map("created_at")
+  id            String             @id @default(uuid()) @db.Uuid
+  connectionId  String             @unique @map("connection_id") @db.Uuid
+  status        ConversationStatus @default(ACTIVE)
+  lastMessageAt DateTime?          @map("last_message_at")
+  createdAt     DateTime           @default(now()) @map("created_at")
 
   connection ConnectionRequest    @relation(fields: [connectionId], references: [id], onDelete: Cascade)
   members    ConversationMember[]
   messages   Message[]
+
+  @@index([lastMessageAt])
 }
 
 model ConversationMember {
@@ -307,12 +323,14 @@ model ConversationMember {
   userId         String    @map("user_id") @db.Uuid
   joinedAt       DateTime  @default(now()) @map("joined_at")
   leftAt         DateTime? @map("left_at")
+  lastReadAt     DateTime? @map("last_read_at")
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([conversationId, userId])
   @@index([userId])
+  @@index([userId, leftAt])
 }
 
 model Message {
@@ -443,5 +461,7 @@ model AuditLog {
   actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([actorId, timestamp])
+  @@index([action, timestamp])
+  @@index([timestamp])
   @@index([resourceType, resourceId])
 }

@@ -6,6 +6,7 @@ const {
   listConversationsHandler,
   listMessagesHandler,
   sendMessageHandler,
+  markReadHandler,
 } = require('./messaging.controller');
 const {
   conversationIdParamSchema,
@@ -18,6 +19,7 @@ const router = Router();
 const messageLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: Number(process.env.MESSAGE_RATE_LIMIT_MAX || 30),
+  keyGenerator: (req) => req.userId || req.ip,
   standardHeaders: true,
   legacyHeaders: false,
   handler: (req, res) => {
@@ -46,6 +48,10 @@ router.post(
   validate(sendMessageSchema),
   sendMessageHandler,
 );
+router.post(
+  '/conversations/:id/read',
+  validate(conversationIdParamSchema, 'params'),
+  markReadHandler,
+);
 
 module.exports = router;
-

@@ -20,6 +20,7 @@ const router = Router();
 const reportLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: Number(process.env.REPORT_RATE_LIMIT_MAX || 20),
+  keyGenerator: (req) => req.userId || req.ip,
   standardHeaders: true,
   legacyHeaders: false,
   handler: (req, res) => {
@@ -42,4 +43,3 @@ router.get('/reports/mine', listMyReportsHandler);
 router.post('/reports', reportLimiter, validate(createReportSchema), submitReportHandler);
 
 module.exports = router;
-

@@ -36,9 +36,19 @@ async function deleteScheduleHandler(req, res, next) {
   }
 }
 
+async function compareScheduleHandler(req, res, next) {
+  try {
+    const result = await schedulesService.compareWithPeer(req.userId, req.params.peerId);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   listSchedulesHandler,
   createScheduleHandler,
   updateScheduleHandler,
   deleteScheduleHandler,
+  compareScheduleHandler,
 };
