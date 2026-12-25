@@ -1,0 +1,51 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+
+# Environment variables (keep example templates)
+.env
+.env.*
+!.env.example
+
+# Logs and dev server output
+*.log
+*.err
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Testing & coverage
+coverage/
+.vitest/
+playwright-report/
+test-results/
+
+# Local databases & Prisma artifacts
+*.db
+*.db-journal
+
+# Docker local overrides
+docker-compose.override.yml
+
+# Caches & temporary files
+.cache/
+tmp/
+*.tmp
+*.tsbuildinfo
+
+# Unrelated local CLI metadata
+.sf/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo

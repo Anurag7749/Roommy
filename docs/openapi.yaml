@@ -1,0 +1,268 @@
+openapi: 3.1.0
+info:
+  title: Roommate Matchmaking & Lifestyle Compatibility Platform API
+  version: 1.0.0
+  description: Peer-to-peer roommate discovery and compatibility API. No property listings, rent/deposit processing, or brokerage.
+servers:
+  - url: /api/v1
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: rm_session
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [INTERNAL_ERROR, AUTH_REQUIRED, VALIDATION_ERROR, FORBIDDEN, RATE_LIMITED, RESOURCE_NOT_FOUND, CONFLICT]
+            message:
+              type: string
+paths:
+  /health:
+    get:
+      summary: Liveness check
+      responses:
+        '200': { description: OK }
+  /health/ready:
+    get:
+      summary: Readiness check (verifies PostgreSQL connectivity)
+      responses:
+        '200': { description: Ready }
+        '503': { description: Database unavailable }
+  /auth/register:
+    post:
+      summary: Register account and create session
+      responses:
+        '201': { description: Registered }
+        '409': { description: Email or phone already exists }
+  /auth/login:
+    post:
+      summary: Sign in
+      responses:
+        '200': { description: Authenticated }
+        '401': { description: Invalid credentials }
+  /auth/logout:
+    post:
+      summary: Revoke session and clear cookie
+      responses:
+        '200': { description: Signed out }
+  /auth/recovery:
+    post:
+      summary: Request password recovery token
+      responses:
+        '200': { description: Generic acknowledgement }
+  /auth/recovery/confirm:
+    post:
+      summary: Confirm password reset and revoke active sessions
+      responses:
+        '200': { description: Password updated }
+  /auth/me:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: Get current user summary
+      responses:
+        '200': { description: OK }
+  /profile/me:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: Get own profile
+      responses:
+        '200': { description: OK }
+    put:
+      security: [{ sessionCookie: [] }]
+      summary: Update own profile or pause/resume discovery
+      responses:
+        '200': { description: Updated }
+    delete:
+      security: [{ sessionCookie: [] }]
+      summary: Anonymize & delete own account, revoke all sessions
+      responses:
+        '200': { description: Deleted }
+  /profile/preferences:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: Get lifestyle, location, budget & move preferences
+      responses:
+        '200': { description: OK }
+    put:
+      security: [{ sessionCookie: [] }]
+      summary: Update preferences atomically
+      responses:
+        '200': { description: Updated }
+  /schedules:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: List own recurring schedule blocks
+      responses:
+        '200': { description: OK }
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Create recurring schedule block
+      responses:
+        '201': { description: Created }
+  /schedules/{id}:
+    put:
+      security: [{ sessionCookie: [] }]
+      summary: Update own schedule block
+      responses:
+        '200': { description: Updated }
+    delete:
+      security: [{ sessionCookie: [] }]
+      summary: Delete own schedule block
+      responses:
+        '200': { description: Deleted }
+  /matches:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: Paginated match recommendations (broad details only)
+      responses:
+        '200': { description: OK }
+  /matches/{id}:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: Authorised match score breakdown
+      responses:
+        '200': { description: OK }
+  /connections:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: List own incoming, outgoing, and accepted connections
+      responses:
+        '200': { description: OK }
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Send connection request (supports Idempotency-Key)
+      responses:
+        '201': { description: Created }
+  /connections/{id}/accept:
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Accept connection request and create conversation
+      responses:
+        '200': { description: Accepted }
+  /connections/{id}/decline:
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Decline pending connection request
+      responses:
+        '200': { description: Declined }
+  /connections/{id}/revoke:
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Cancel pending request or disconnect accepted connection
+      responses:
+        '200': { description: Revoked }
+  /connections/{id}/contact-consent:
+    put:
+      security: [{ sessionCookie: [] }]
+      summary: Grant or revoke per-field EMAIL/PHONE sharing consent
+      responses:
+        '200': { description: Updated }
+  /conversations:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: List active conversations
+      responses:
+        '200': { description: OK }
+  /conversations/{id}/messages:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: Paginated messages for active conversation
+      responses:
+        '200': { description: OK }
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Send message (rate-limited; requires mutual acceptance and no block)
+      responses:
+        '201': { description: Sent }
+  /groups:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: List active and invited groups
+      responses:
+        '200': { description: OK }
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Create group
+      responses:
+        '201': { description: Created }
+  /groups/{id}:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: Group details with n(n-1)/2 pairwise compatibility matrix
+      responses:
+        '200': { description: OK }
+  /groups/{id}/invites:
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Invite user to group (invitation is not membership)
+      responses:
+        '201': { description: Invited }
+  /groups/{id}/join:
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Explicitly accept group invitation
+      responses:
+        '200': { description: Joined }
+  /groups/{id}/leave:
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Leave group and revoke group-only access
+      responses:
+        '200': { description: Left }
+  /blocks:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: List blocked users
+      responses:
+        '200': { description: OK }
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Block user (revokes connections, closes chat, revokes contact shares)
+      responses:
+        '201': { description: Blocked }
+  /blocks/{blockedId}:
+    delete:
+      security: [{ sessionCookie: [] }]
+      summary: Unblock user
+      responses:
+        '200': { description: Unblocked }
+  /reports:
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Submit report against USER, MESSAGE, or GROUP
+      responses:
+        '201': { description: Submitted }
+  /reports/mine:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: List own submitted reports
+      responses:
+        '200': { description: OK }
+  /admin/reports:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: Moderator report queue (MODERATOR/ADMIN only; audited)
+      responses:
+        '200': { description: OK }
+  /admin/reports/{id}/action:
+    post:
+      security: [{ sessionCookie: [] }]
+      summary: Apply moderation action (MODERATOR/ADMIN only; audited)
+      responses:
+        '200': { description: Updated }
+  /admin/audit-logs:
+    get:
+      security: [{ sessionCookie: [] }]
+      summary: Read audit logs (ADMIN only)
+      responses:
+        '200': { description: OK }
+

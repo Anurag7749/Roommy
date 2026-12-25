@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+
+# Environment variables (keep example template)
+.env
+.env.*
+!.env.example
+
+# Logs and dev server output
+*.log
+*.err
+npm-debug.log*
+
+# Testing & coverage
+coverage/
+.vitest/
+
+# Local databases & Prisma artifacts
+*.db
+*.db-journal
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
