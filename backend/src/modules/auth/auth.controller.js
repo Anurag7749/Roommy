@@ -1,5 +1,7 @@
 const authService = require('./auth.service');
-const { SESSION_COOKIE_NAME } = require('../../lib/constants');
+const { getGoogleClientId } = require('./google.service');
+const { generateToken, hashToken } = require('../../lib/tokens');
+const { SESSION_COOKIE_NAME, OAUTH_NONCE_COOKIE_NAME } = require('../../lib/constants');
 
 function cookieOptions() {
   return {
@@ -21,11 +23,52 @@ function clearSessionCookie(res) {
   res.clearCookie(SESSION_COOKIE_NAME, cookieOptions());
 }
 
+function setNonceCookie(res, nonce) {
+  res.cookie(OAUTH_NONCE_COOKIE_NAME, hashToken(nonce), {
+    ...cookieOptions(),
+    maxAge: 10 * 60 * 1000,
+  });
+}
+
+function readAndClearNonceCookie(req, res) {
+  const hash = req.cookies ? req.cookies[OAUTH_NONCE_COOKIE_NAME] : null;
+  res.clearCookie(OAUTH_NONCE_COOKIE_NAME, cookieOptions());
+  return hash || null;
+}
+
+async function getGoogleNonce(req, res) {
+  const nonce = generateToken(24);
+  setNonceCookie(res, nonce);
+  return res.json({
+    nonce,
+    enabled: Boolean(getGoogleClientId()),
+    clientId: getGoogleClientId() || null,
+  });
+}
+
 async function register(req, res, next) {
   try {
-    const { user, token } = await authService.register(req.body);
-    setSessionCookie(res, token);
-    return res.status(201).json({ user });
+    const result = await authService.register(req.body);
+    // Do NOT create or attach an authenticated session before email verification completes.
+    return res.status(201).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function verifyEmail(req, res, next) {
+  try {
+    const result = await authService.verifyEmail(req.body);
+    return res.status(200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function resendVerification(req, res, next) {
+  try {
+    const result = await authService.resendVerification(req.body);
+    return res.status(200).json(result);
   } catch (err) {
     return next(err);
   }
@@ -36,6 +79,58 @@ async function login(req, res, next) {
     const { user, token } = await authService.login(req.body);
     setSessionCookie(res, token);
     return res.status(200).json({ user });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function googleSignup(req, res, next) {
+  try {
+    const expectedNonceHash = readAndClearNonceCookie(req, res);
+    const { user, token, onboardingRequired, prefilled } = await authService.googleSignup(req.body, {
+      expectedNonceHash,
+    });
+    setSessionCookie(res, token);
+    return res.status(201).json({ user, onboardingRequired, prefilled });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function googleLogin(req, res, next) {
+  try {
+    const expectedNonceHash = readAndClearNonceCookie(req, res);
+    const { user, token } = await authService.googleLogin(req.body, { expectedNonceHash });
+    setSessionCookie(res, token);
+    return res.status(200).json({ user });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function listOAuthAccounts(req, res, next) {
+  try {
+    const result = await authService.listLinkedOAuthAccounts(req.userId);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function linkGoogle(req, res, next) {
+  try {
+    const expectedNonceHash = readAndClearNonceCookie(req, res);
+    const result = await authService.linkGoogleAccount(req.userId, req.body, { expectedNonceHash });
+    return res.status(200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function unlinkGoogle(req, res, next) {
+  try {
+    const result = await authService.unlinkGoogleAccount(req.userId);
+    return res.status(200).json(result);
   } catch (err) {
     return next(err);
   }
@@ -129,8 +224,16 @@ async function verificationStatus(req, res, next) {
 }
 
 module.exports = {
+  getGoogleNonce,
   register,
+  verifyEmail,
+  resendVerification,
   login,
+  googleSignup,
+  googleLogin,
+  listOAuthAccounts,
+  linkGoogle,
+  unlinkGoogle,
   logout,
   recovery,
   confirmRecovery,

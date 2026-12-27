@@ -29,6 +29,41 @@ async function expireStalePasswordResets(now = new Date()) {
   return result.count;
 }
 
+async function expireStaleEmailVerifications(now = new Date()) {
+  if (!prisma.emailVerification?.updateMany) return 0;
+  const result = await prisma.emailVerification.updateMany({
+    where: {
+      status: 'PENDING',
+      expiresAt: { lte: now },
+    },
+    data: {
+      status: 'EXPIRED',
+    },
+  });
+  return result.count;
+}
+
+async function expireAndPruneLivenessChallenges(now = new Date()) {
+  if (!prisma.livenessChallenge?.updateMany) return 0;
+  const expired = await prisma.livenessChallenge.updateMany({
+    where: {
+      status: { in: ['IN_PROGRESS', 'RETRY_REQUIRED'] },
+      expiresAt: { lte: now },
+    },
+    data: { status: 'EXPIRED' },
+  });
+  const retentionDays = Number(process.env.LIVENESS_RETENTION_DAYS || 30);
+  const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+  if (prisma.livenessChallenge?.deleteMany) {
+    await prisma.livenessChallenge.deleteMany({
+      where: {
+        createdAt: { lt: cutoff },
+      },
+    });
+  }
+  return expired.count;
+}
+
 async function expireOldSessions(now = new Date()) {
   const result = await prisma.session.updateMany({
     where: {
@@ -54,9 +89,18 @@ async function countStaleProfiles(now = new Date()) {
 }
 
 async function runMaintenanceCycle(now = new Date()) {
-  const [expiredConnections, expiredResets, expiredSessions, staleProfiles] = await Promise.all([
+  const [
+    expiredConnections,
+    expiredResets,
+    expiredEmailVerifications,
+    expiredLivenessChallenges,
+    expiredSessions,
+    staleProfiles,
+  ] = await Promise.all([
     expirePendingConnections(now),
     expireStalePasswordResets(now),
+    expireStaleEmailVerifications(now),
+    expireAndPruneLivenessChallenges(now),
     expireOldSessions(now),
     countStaleProfiles(now),
   ]);
@@ -64,6 +108,8 @@ async function runMaintenanceCycle(now = new Date()) {
   const summary = {
     expiredConnections,
     expiredResets,
+    expiredEmailVerifications,
+    expiredLivenessChallenges,
     expiredSessions,
     staleProfiles,
     ranAt: now.toISOString(),
@@ -86,6 +132,7 @@ if (require.main === module) {
 module.exports = {
   expirePendingConnections,
   expireStalePasswordResets,
+  expireStaleEmailVerifications,
   expireOldSessions,
   countStaleProfiles,
   runMaintenanceCycle,

@@ -13,11 +13,22 @@ describe('auth validation schemas', () => {
       email: '  User@Example.com ',
       password: 'supersecret123',
       phone: '+919876543210',
+      acceptTerms: true,
+      acceptPrivacy: true,
+      confirmAge18: true,
     });
     expect(result.success).toBe(true);
     if (result.success) {
       expect(result.data.email).toBe('user@example.com');
     }
+  });
+
+  it('rejects registration missing mandatory terms, privacy, or 18+ confirmation', () => {
+    const base = { email: 'user@example.com', password: 'supersecret123', acceptTerms: true, acceptPrivacy: true, confirmAge18: true };
+    expect(registerSchema.safeParse({ ...base, acceptTerms: false }).success).toBe(false);
+    expect(registerSchema.safeParse({ ...base, acceptPrivacy: false }).success).toBe(false);
+    expect(registerSchema.safeParse({ ...base, confirmAge18: false }).success).toBe(false);
+    expect(registerSchema.safeParse({ email: base.email, password: base.password }).success).toBe(false);
   });
 
   it('rejects unexpected fields on registration payload', () => {

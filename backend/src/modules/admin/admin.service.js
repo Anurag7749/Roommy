@@ -191,7 +191,7 @@ async function applyReportAction(actorId, reportId, { status, resolutionNote, me
   return { report: updated };
 }
 
-async function listAuditLogs({ page = 1, limit = 50, action, resourceType }) {
+async function listAuditLogs(actorId, { page = 1, limit = 50, action, resourceType }) {
   const skip = (page - 1) * limit;
   const where = {
     ...(action ? { action } : {}),
@@ -206,6 +206,64 @@ async function listAuditLogs({ page = 1, limit = 50, action, resourceType }) {
     }),
     prisma.auditLog.count({ where }),
   ]);
+
+  if (actorId) {
+    await recordAudit({
+      actorId,
+      action: 'ADMIN_AUDIT_LOGS_VIEWED',
+      resourceType: 'AUDIT_LOG',
+      outcome: 'SUCCESS',
+      metadata: { page, count: items.length, action: action || null, resourceType: resourceType || null },
+    });
+  }
+
+  return {
+    items,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  };
+}
+
+async function listVerificationRecords(actorId, { userId, type, status, page = 1, limit = 50 }) {
+  const skip = (page - 1) * limit;
+  const where = {
+    ...(userId ? { userId } : {}),
+    ...(type ? { type } : {}),
+    ...(status ? { status } : {}),
+  };
+
+  const [items, total] = await Promise.all([
+    prisma.verificationRecord.findMany({
+      where,
+      select: {
+        id: true,
+        userId: true,
+        type: true,
+        status: true,
+        providerRef: true,
+        checkedAt: true,
+        completedAt: true,
+        expiresAt: true,
+        createdAt: true,
+      },
+      orderBy: { checkedAt: 'desc' },
+      skip,
+      take: limit,
+    }),
+    prisma.verificationRecord.count({ where }),
+  ]);
+
+  await recordAudit({
+    actorId,
+    action: 'ADMIN_VERIFICATION_RECORDS_VIEWED',
+    resourceType: 'VERIFICATION_RECORD',
+    outcome: 'SUCCESS',
+    metadata: { filteredUserId: userId || null, type: type || null, status: status || null, page, count: items.length },
+  });
 
   return {
     items,
@@ -224,4 +282,5 @@ module.exports = {
   listReportsQueue,
   applyReportAction,
   listAuditLogs,
+  listVerificationRecords,
 };

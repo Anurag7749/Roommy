@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import Layout from '../components/Layout';
 import ConfirmModal from '../components/ConfirmModal';
+import CameraPhotoCapture from '../components/profile/CameraPhotoCapture';
 import { useAuth } from '../context/AuthContext';
 import api from '../lib/api';
 import {
@@ -76,6 +77,8 @@ export default function Profile() {
   const [visibility, setVisibility] = useState('PUBLIC');
   const [accountStatus, setAccountStatus] = useState('ACTIVE');
   const [completionPct, setCompletionPct] = useState(0);
+  const [avatarUrl, setAvatarUrl] = useState(null);
+  const [showAvatar, setShowAvatar] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -120,6 +123,8 @@ export default function Profile() {
       setInitial(snapshot);
       applySnapshot(snapshot);
       setAccountStatus(data.accountStatus || 'ACTIVE');
+      setAvatarUrl(data.avatarUrl || null);
+      setShowAvatar(Boolean(data.showAvatar));
       setCompletionPct(typeof data.completionPercentage === 'number' ? data.completionPercentage : 0);
     } catch (err) {
       setError(err.response?.data?.error?.message || 'Unable to load your profile.');
@@ -339,22 +344,25 @@ export default function Profile() {
             <form onSubmit={handleSubmit} className="lg:col-span-7 space-y-6">
               {/* Avatar & Basic Info */}
               <div className="rounded-card border border-border bg-surface-subtle p-5 space-y-5">
-                <div className="flex items-center gap-4">
-                  <div
-                    className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-navy text-xl font-bold text-white shadow-sm"
-                    aria-hidden="true"
-                  >
-                    {initials}
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="text-base font-semibold text-navy truncate">
-                      {displayName || 'Add your display name'}
-                    </h2>
-                    <p className="text-xs text-ink-muted truncate">
-                      Initials avatar · email ({user?.email || 'private'}) is never shown publicly
-                    </p>
-                  </div>
-                </div>
+                <CameraPhotoCapture
+                  avatarUrl={avatarUrl}
+                  showAvatar={showAvatar}
+                  initials={initials}
+                  onPhotoChange={(data) => {
+                    setAvatarUrl(data?.avatarUrl || null);
+                    if (typeof data?.showAvatar === 'boolean') setShowAvatar(data.showAvatar);
+                  }}
+                  onShowAvatarChange={async (checked) => {
+                    setShowAvatar(checked);
+                    try {
+                      await api.put('/profile/me', { showAvatar: checked });
+                      toast.info(checked ? 'Profile photo enabled for discovery.' : 'Profile photo hidden from discovery.');
+                    } catch (err) {
+                      setShowAvatar(!checked);
+                      setError(err.response?.data?.error?.message || 'Unable to update photo visibility.');
+                    }
+                  }}
+                />
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <FormField id="pf-displayName" label="Display name" required>

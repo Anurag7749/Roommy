@@ -32,8 +32,24 @@ export function AuthProvider({ children }) {
 
   const register = useCallback(async (payload) => {
     const res = await api.post('/auth/register', payload);
+    if (!res.data.requiresEmailVerification && res.data.user) {
+      setUser(res.data.user);
+    } else {
+      setUser(null);
+    }
+    return res.data;
+  }, []);
+
+  const googleSignup = useCallback(async (payload) => {
+    const res = await api.post('/auth/google/signup', payload);
     setUser(res.data.user || null);
-    return res.data.user;
+    return res.data;
+  }, []);
+
+  const googleLogin = useCallback(async (idToken) => {
+    const res = await api.post('/auth/google/login', { idToken });
+    setUser(res.data.user || null);
+    return res.data;
   }, []);
 
   const logout = useCallback(async () => {
@@ -45,7 +61,9 @@ export function AuthProvider({ children }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, setUser, loading, refreshUser, login, register, logout }}>
+    <AuthContext.Provider
+      value={{ user, setUser, loading, refreshUser, login, register, googleSignup, googleLogin, logout }}
+    >
       {children}
     </AuthContext.Provider>
   );

@@ -5,12 +5,14 @@ const {
   listReportsQueueHandler,
   applyReportActionHandler,
   listAuditLogsHandler,
+  listVerificationRecordsHandler,
 } = require('./admin.controller');
 const {
   reportIdParamSchema,
   adminReportsQuerySchema,
   reportActionSchema,
   auditLogsQuerySchema,
+  adminVerificationRecordsQuerySchema,
 } = require('./admin.validation');
 
 const router = Router();
@@ -36,6 +38,11 @@ router.get(
   validate(auditLogsQuerySchema, 'query'),
   listAuditLogsHandler,
 );
+router.get(
+  '/admin/verification-records',
+  requireRole(['ADMIN']),
+  validate(adminVerificationRecordsQuerySchema, 'query'),
+  listVerificationRecordsHandler,
+);
 
 module.exports = router;
-

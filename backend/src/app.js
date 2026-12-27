@@ -15,6 +15,7 @@ const connectionsRoutes = require('./modules/connections/connections.routes');
 const messagingRoutes = require('./modules/messaging/messaging.routes');
 const groupsRoutes = require('./modules/groups/groups.routes');
 const safetyRoutes = require('./modules/safety/safety.routes');
+const livenessRoutes = require('./modules/liveness/liveness.routes');
 const adminRoutes = require('./modules/admin/admin.routes');
 const healthRoutes = require('./modules/health/health.routes');
 
@@ -55,6 +56,7 @@ app.use('/api/v1', connectionsRoutes);
 app.use('/api/v1', messagingRoutes);
 app.use('/api/v1', groupsRoutes);
 app.use('/api/v1', safetyRoutes);
+app.use('/api/v1', livenessRoutes);
 app.use('/api/v1', adminRoutes);
 
 app.use((req, res) => {

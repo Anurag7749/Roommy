@@ -12,11 +12,14 @@ build/
 !.env.example
 !.env.*.example
 
-# Secrets & local TLS certificates
+# Secrets, OAuth downloads & local TLS certificates
 *.pem
 *.key
 *.crt
 *.p12
+client_secret*.json
+*service-account*.json
+.google/
 
 # Logs & dev server output
 logs/
@@ -27,13 +30,14 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# Vite, caches & temporary files
+# Vite, caches, downloaded ML models & temporary files
 .vite/
 .cache/
 .eslintcache
 tmp/
 *.tmp
 *.tsbuildinfo
+*.task
 
 # Testing & coverage
 coverage/

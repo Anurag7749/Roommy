@@ -1,5 +1,5 @@
 const { Router } = require('express');
-const { requireAuth } = require('../../middleware/auth');
+const { requireAuth, requireOnboardingComplete } = require('../../middleware/auth');
 const { validate } = require('../../middleware/validate');
 const {
   createGroupHandler,
@@ -22,7 +22,7 @@ const {
 
 const router = Router();
 
-router.use('/groups', requireAuth);
+router.use('/groups', requireAuth, requireOnboardingComplete);
 
 router.get('/groups', listGroupsHandler);
 router.post('/groups', validate(createGroupSchema), createGroupHandler);

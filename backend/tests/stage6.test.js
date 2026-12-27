@@ -26,9 +26,12 @@ describe('Stage 6 pilot readiness checks', () => {
     expect(JSON.stringify(failRes.body)).not.toContain('secret');
   });
 
-  it('runMaintenanceCycle expires connections, resets, sessions and counts stale profiles', async () => {
+  it('runMaintenanceCycle expires connections, resets, email verifications, sessions and counts stale profiles', async () => {
     vi.spyOn(prisma.connectionRequest, 'updateMany').mockResolvedValue({ count: 2 });
     vi.spyOn(prisma.passwordReset, 'updateMany').mockResolvedValue({ count: 1 });
+    vi.spyOn(prisma.emailVerification, 'updateMany').mockResolvedValue({ count: 5 });
+    vi.spyOn(prisma.livenessChallenge, 'updateMany').mockResolvedValue({ count: 2 });
+    vi.spyOn(prisma.livenessChallenge, 'deleteMany').mockResolvedValue({ count: 0 });
     vi.spyOn(prisma.session, 'updateMany').mockResolvedValue({ count: 3 });
     vi.spyOn(prisma.userProfile, 'count').mockResolvedValue(4);
 
@@ -36,6 +39,8 @@ describe('Stage 6 pilot readiness checks', () => {
     expect(summary).toEqual({
       expiredConnections: 2,
       expiredResets: 1,
+      expiredEmailVerifications: 5,
+      expiredLivenessChallenges: 2,
       expiredSessions: 3,
       staleProfiles: 4,
       ranAt: '2027-01-01T00:00:00.000Z',

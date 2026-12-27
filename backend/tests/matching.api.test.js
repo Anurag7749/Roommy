@@ -22,6 +22,7 @@ function makeDbUser(id, overrides = {}) {
       occupationType: 'Engineer',
       bio: 'Quiet and tidy roommate.',
       visibility: overrides.visibility || 'PUBLIC',
+      onboardingCompletedAt: NOW,
       freshnessUpdatedAt: NOW,
       moveWindowStart: new Date('2027-02-01T00:00:00.000Z'),
       moveWindowEnd: new Date('2027-02-15T00:00:00.000Z'),

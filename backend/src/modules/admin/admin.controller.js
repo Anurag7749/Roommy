@@ -20,7 +20,16 @@ async function applyReportActionHandler(req, res, next) {
 
 async function listAuditLogsHandler(req, res, next) {
   try {
-    const result = await adminService.listAuditLogs(req.query);
+    const result = await adminService.listAuditLogs(req.userId, req.query);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function listVerificationRecordsHandler(req, res, next) {
+  try {
+    const result = await adminService.listVerificationRecords(req.userId, req.query);
     return res.json(result);
   } catch (err) {
     return next(err);
@@ -31,5 +40,5 @@ module.exports = {
   listReportsQueueHandler,
   applyReportActionHandler,
   listAuditLogsHandler,
+  listVerificationRecordsHandler,
 };
-

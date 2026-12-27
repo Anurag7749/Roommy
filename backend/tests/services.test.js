@@ -154,13 +154,21 @@ describe('Service behavior & authorization invariants', () => {
   });
 
   it('auth.service maps duplicate email P2002 to 409 CONFLICT', async () => {
-    vi.spyOn(prisma, '$transaction').mockRejectedValue({ code: 'P2002' });
+    vi.spyOn(prisma.user, 'findUnique').mockResolvedValue(null);
+    vi.spyOn(prisma, '$transaction').mockRejectedValue({ code: 'P2002', meta: { target: ['email'] } });
 
     await expect(
-      register({ email: 'dup@example.com', password: 'password123' }),
+      register({
+        email: 'dup@example.com',
+        password: 'password123',
+        acceptTerms: true,
+        acceptPrivacy: true,
+        confirmAge18: true,
+      }),
     ).rejects.toMatchObject({
       status: 409,
       code: 'CONFLICT',
+      message: 'An account with this email already exists. Please log in.',
     });
   });
 

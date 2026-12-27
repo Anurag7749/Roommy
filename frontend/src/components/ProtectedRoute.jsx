@@ -2,7 +2,7 @@ import { Link, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Card, PageSkeleton, ShieldIcon } from './ui';
 
-export function ProtectedRoute({ children }) {
+export function ProtectedRoute({ allowIncomplete = false, children }) {
   const { user, loading } = useAuth();
   const location = useLocation();
 
@@ -12,6 +12,10 @@ export function ProtectedRoute({ children }) {
 
   if (!user) {
     return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  }
+
+  if (!allowIncomplete && user.onboardingCompleted === false) {
+    return <Navigate to="/onboarding" replace />;
   }
 
   return children;

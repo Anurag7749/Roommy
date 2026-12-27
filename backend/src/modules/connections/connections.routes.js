@@ -1,5 +1,5 @@
 const { Router } = require('express');
-const { requireAuth } = require('../../middleware/auth');
+const { requireAuth, requireOnboardingComplete } = require('../../middleware/auth');
 const { validate } = require('../../middleware/validate');
 const {
   listConnectionsHandler,
@@ -17,7 +17,7 @@ const {
 
 const router = Router();
 
-router.use('/connections', requireAuth);
+router.use('/connections', requireAuth, requireOnboardingComplete);
 
 router.get('/connections', listConnectionsHandler);
 router.post('/connections', validate(createConnectionSchema), sendConnectionHandler);

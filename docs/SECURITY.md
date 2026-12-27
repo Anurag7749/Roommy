@@ -1,41 +1,62 @@
 # ROOMMY — Security & Privacy Architecture
 
-This document summarizes the security controls enforced in the ROOMMY codebase and honestly lists remaining limitations before public production launch.
+This document summarizes the security, privacy, camera, verification, and deletion controls enforced in the ROOMMY codebase and honestly lists remaining limitations before public production launch.
 
 ## Implemented Controls
 
-### Authentication & Session Security
+### Authentication, Email Uniqueness & Session Security
+- Every email is normalized (`trim().toLowerCase()`) before validation/lookup and protected by both Prisma `@unique` and a PostgreSQL `LOWER(BTRIM("email"))` unique index (`User_email_lower_key`).
+- Registration requires explicit `18+`, **Terms and Conditions**, and **Privacy Policy** consent (stored with `noticeVersion` `2026-12-v2` and timestamp).
+- Email verification uses short-lived, single-use, SHA-256-hashed CSPRNG tokens (`EmailVerification`); **no session or cookie is issued before email verification completes**.
+- Google Identity Services (`OAuthAccount`) separates **Google Sign Up** and **Google Login**. ID tokens are verified strictly server-side (`signature`, `issuer`, `audience`, `exp`, `sub`, `email_verified === true`, single-use `HttpOnly` nonce cookie, and replay cache). Google Login never creates accounts or auto-links by email; explicit authenticated linking lives in `/safety`.
+- Google-only accounts store `passwordHash: null` and cannot authenticate with empty/arbitrary passwords.
 - Passwords hashed with `bcryptjs` (`BCRYPT_ROUNDS=12`). Unknown-email logins execute a dummy bcrypt compare to reduce timing enumeration.
-- Opaque server-side sessions generated with 32 bytes of CSPRNG entropy (`crypto.randomBytes(32)`), stored exclusively as SHA-256 hashes (`token_hash`) in PostgreSQL.
-- Delivered via `HttpOnly`, `SameSite=Lax`, `Secure` (when `NODE_ENV=production`) cookies (`rm_session`).
-- Active session management: `GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/:id`, `POST /api/v1/auth/sessions/revoke-others`, and `POST /api/v1/auth/change-password` (revokes all other sessions + writes `AuditLog`). Never exposes `tokenHash` or raw tokens.
-- Password recovery (`confirmRecovery`) atomically claims the reset token (`updateMany WHERE status='PENDING'`), revokes every active session, and disconnects open Socket.IO connections.
-- Logout, password reset, password change, and account deletion disconnect active Socket.IO rooms/sockets immediately.
+- Opaque server-side sessions (`rm_session`) generated with 32 bytes of CSPRNG entropy, stored exclusively as SHA-256 hashes in PostgreSQL, delivered as `HttpOnly`, `SameSite=Lax`, `Secure` (production) cookies.
+- Active session management: `GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/:id`, `POST /api/v1/auth/sessions/revoke-others`, and `POST /api/v1/auth/change-password` (revokes other sessions + writes `AuditLog`).
+
+### Onboarding & Profile Privacy
+- New email/password and Google accounts start with `visibility: 'HIDDEN'`, `showAvatar: false`, and `onboardingCompletedAt: null`.
+- Incomplete accounts are restricted from discovery, matching, connections, messaging, groups, and chat sockets (`403`) until all required onboarding fields pass server-side validation (`POST /api/v1/profile/onboarding/complete`).
+- Google profile pictures are never published automatically; users opt in via `showAvatar`.
+- `scheduleVisibility` supports `SUMMARY`, `CONNECTIONS`, and `HIDDEN`, enforced server-side.
+- Private lifestyle traits (e.g., Smoking marked `private: true`) still score compatibility while redacting the category name from explanations.
+
+### Camera Processing & Private Photo Storage
+- Camera access is **never** activated without explicit user permission and clear explanation.
+- Profile photos are validated by actual image content (`sharp`, JPEG/PNG/WebP only), bounded by byte size (`MAX_PHOTO_BYTES`, default 5 MB) and dimensions (`200×200` to `4096×4096`), auto-oriented, resized, and re-encoded to **WebP** with **all EXIF, GPS, XMP, and IPTC metadata stripped**.
+- Stored outside public web roots under random 48-hex filenames (`<random>.webp`) with strict path-traversal guards.
+- Served exclusively through authenticated `GET /api/v1/profile/photo/file/:key` with short-lived HMAC-SHA256 signed URLs (`PHOTO_URL_TTL_SECONDS`, default 300s) and owner/visibility/block authorization checks.
+- Users can replace or delete their photo, toggle `showAvatar`, or revoke camera permission anytime via browser settings (documented inside `/safety`).
+- **No raw camera video or facial biometric templates are ever stored.**
+
+### Verification Records, Liveness Challenge & Retention Policy
+- `VerificationRecord` stores only minimal metadata: `userId`, `type` (method), `status`, `createdAt`, `checkedAt`, `completedAt`, `providerRef` (admin-only, never returned to owners or publicly), and `expiresAt`.
+- Experimental blink & nod challenges run MediaPipe Face Landmarker locally in the browser. Server enforces consent, random sequence (`BLINK->NOD` or `NOD->BLINK`), hashed CSPRNG nonce, short TTL (120s), retry limit (3), rate limiting, multi-frame timing checks, and single-use replay rejection. Client-supplied `verified: true` flags are rejected (`400`).
+- **No public `"100% genuine"`, `"verified real person"`, or `"fake person"` badge is ever shown.**
+- **Retention**: expired `LivenessChallenge` records are pruned after `LIVENESS_RETENTION_DAYS` (default `30` days) by `backend/src/jobs/maintenance.js`. All verification records, liveness challenges, and stored photos are deleted immediately on account deletion.
+
+### Admin RBAC & Audit Logs
+- `requireRole(['MODERATOR', 'ADMIN'])` protects moderation queues (`GET /api/v1/admin/reports`, `POST /api/v1/admin/reports/:id/action`).
+- `requireRole(['ADMIN'])` strictly protects `GET /api/v1/admin/audit-logs` and `GET /api/v1/admin/verification-records`.
+- Sensitive admin actions are audited: `ADMIN_REPORTS_VIEWED`, `REPORT_*`, `ADMIN_AUDIT_LOGS_VIEWED`, and `ADMIN_VERIFICATION_RECORDS_VIEWED`.
+
+### Account Deletion Lifecycle
+`DELETE /api/v1/profile/me` transactionally:
+- Anonymizes email (`deleted-<id>@deleted.local`, freeing the original email for future re-registration without retaining personal data) and sets `status: 'DELETED'`.
+- Clears display name, bio, occupation, current city, `avatarUrl`, `showAvatar: false`, `visibility: 'HIDDEN'`, and `onboardingCompletedAt`.
+- Deletes lifestyle/location/budget preferences, schedules, matches, `OAuthAccount` links, `VerificationRecord` rows, `LivenessChallenge` rows, and `ConsentRecord` rows.
+- Revokes connections, closes conversations, withdraws contact consent, exits groups, revokes sessions/resets/email verifications, disconnects active Socket.IO rooms/sockets, deletes the private photo file from disk, and records an anonymized `ACCOUNT_DELETED` audit event.
 
 ### API & Transport Security
-- **Input validation**: Every route validates `body`, `params`, and `query` with Zod `.strict()` schemas.
-- **SQL injection protection**: All database queries use Prisma parameterized statements (no string-concatenated SQL).
-- **XSS & headers**: React JSX escapes output by default; Express API sets Helmet headers including `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`; production Nginx sets `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and `Permissions-Policy`.
-- **CSRF defense**: `csrfOriginGuard` rejects state-changing requests carrying a disallowed `Origin` header (`403`), paired with `SameSite=Lax` cookies and strict CORS allowlist.
-- **Rate limiting**: Per-IP throttling on auth writes; per-user throttling on discovery, REST messaging, reports, and Socket.IO `message:send`.
-- **Body limits & errors**: `express.json({ limit: '10kb' })`; unhandled errors return generic `500 INTERNAL_ERROR` envelopes without stack traces or SQL details; Pino logs redact `cookie`, `authorization`, `set-cookie`, passwords, tokens, emails, and phones.
-- **File uploads**: No file upload endpoints exist yet. If profile photos are added later, enforce MIME sniffing, size caps, re-encoding, and isolated object storage.
-- **RBAC**: `requireRole(['MODERATOR', 'ADMIN'])` protects moderation endpoints; `requireRole(['ADMIN'])` protects audit logs.
-
-### Data Privacy & User Safety
-- Discovery previews strip `email`, `phone`, `passwordHash`, and exact schedule timestamps.
-- Private lifestyle traits (e.g., Smoking marked `private: true`) still score compatibility while redacting the category name from explanations.
-- `scheduleVisibility` supports `SUMMARY`, `CONNECTIONS`, and `HIDDEN`, enforced server-side.
-- Private chat enforces the full TRD §8 chain (authenticated member + active conversation + accepted connection + no block).
-- Contact fields (`EMAIL`, `PHONE`) stay hidden unless each owner independently grants consent, with explicit revocation notices.
-- `blockUser` transactionally revokes connections, closes conversations, withdraws contact consent, declines pending group invites, disconnects live sockets, and writes an audit log.
-- `deleteMyAccount` anonymizes email/profile, scrambles `passwordHash`, deletes preferences/schedules/matches, revokes connections/chats/consents, exits groups, revokes sessions/resets, and disconnects sockets.
+- Zod `.strict()` validation on every route; parameterized Prisma queries (no concatenated SQL).
+- Helmet CSP (`default-src 'none'; frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `csrfOriginGuard`, strict CORS allowlist, per-IP and per-user rate limiters, `10kb` JSON body limit (dedicated `6mb` raw limit solely on `/profile/photo`), and Pino PII redaction.
 
 ## Known Remaining Limitations (Before Public Launch)
-1. **Email & SMS delivery**: `notifications.js` defaults to a safe log adapter. Real email verification, phone OTP, and password-reset link delivery require integrating a production provider.
-2. **Distributed rate limiting & Socket.IO scaling**: Rate limits and Socket.IO rooms currently run in-memory on a single Node process. Wire the provisioned Redis 7 instance (`rate-limit-redis` + `@socket.io/redis-adapter`) before running multiple backend instances.
-3. **Admin MFA**: Privileged `MODERATOR`/`ADMIN` accounts do not yet enforce TOTP/WebAuthn MFA.
-4. **TLS & reverse-proxy deployment**: Local development runs over plain HTTP (`Secure` cookie flag disabled outside `NODE_ENV=production`). Production requires HTTPS termination and `TRUST_PROXY=true`.
-5. **Legal & compliance sign-off**: Engineering controls align with DPDP principles, but formal legal review (DPDP Act 2023 / Rules 2025, CERT-In obligations, retention policies, and 18+ age verification) is required prior to public launch.
-6. **File upload scanning**: Not applicable until file uploads are introduced.
-7. **Automated browser E2E & CI Postgres tests**: Backend tests currently mock Prisma; adding a real Postgres service container and Playwright E2E suite in CI is recommended for staging readiness.
+1. **Email & SMS delivery**: `notifications.js` defaults to a safe log adapter. Integrate a production email/SMS provider for live email verification, OTP, and password-reset delivery.
+2. **Distributed rate limiting, replay cache & Socket.IO scaling**: Currently in-memory on a single Node process. Wire the provisioned Redis 7 instance before running multiple backend instances.
+3. **Production-grade liveness / KYC**: Browser-side blink/nod landmark detection is experimental and cannot defend against sophisticated spoofing/virtual cameras. Integrate a reputable server-verified anti-spoofing/liveness provider before displaying any identity-verification badges.
+4. **Object storage backend**: Local private disk storage works for single-node dev/staging; plug in S3/R2/GCS with server-side encryption for multi-node production.
+5. **Admin MFA**: Privileged `MODERATOR`/`ADMIN` accounts do not yet enforce TOTP/WebAuthn MFA.
+6. **TLS & reverse-proxy deployment**: Local dev runs over HTTP (`Secure` cookie flag disabled outside `NODE_ENV=production`). Production requires HTTPS termination and `TRUST_PROXY=true`.
+7. **Legal & compliance sign-off**: Formal legal review (DPDP Act 2023 / Rules 2025, CERT-In obligations, retention schedule, and 18+ age verification) is required prior to public launch.
+8. **Hardware & browser E2E testing**: Real mobile camera testing (iOS Safari / Android Chrome with physical hardware and glasses) and CI Postgres/Playwright E2E tests are recommended before launch.

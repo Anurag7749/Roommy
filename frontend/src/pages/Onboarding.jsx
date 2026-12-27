@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import api from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { COMMON_TIMEZONES, LIFESTYLE_SUGGESTIONS } from '../lib/constants';
 import { buildIsoPair, formatClockInTz } from '../lib/scheduleTime';
+import CameraPhotoCapture from '../components/profile/CameraPhotoCapture';
 import {
   AlertCircleIcon,
   ArrowRightIcon,
@@ -59,9 +60,11 @@ function storageKey(userId) {
 }
 
 export default function Onboarding() {
-  const { user, logout } = useAuth();
+  const { user, logout, refreshUser } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
+  const googlePrefilled = location.state?.googlePrefilled || null;
 
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -70,6 +73,8 @@ export default function Onboarding() {
 
   // Step 1: Basic profile
   const [displayName, setDisplayName] = useState('');
+  const [avatarUrl, setAvatarUrl] = useState(googlePrefilled?.avatarUrl || '');
+  const [showAvatar, setShowAvatar] = useState(false);
   const [bio, setBio] = useState('');
 
   // Step 2: Occupation & relocation
@@ -87,10 +92,12 @@ export default function Onboarding() {
   const [currency, setCurrency] = useState('INR');
   const [expenseAssumptions, setExpenseAssumptions] = useState('');
 
-  // Step 4: Lifestyle preferences
+  // Step 4: Lifestyle preferences (pre-seeded with all required compatibility traits)
   const [lifestyleRows, setLifestyleRows] = useState([
-    { category: 'Smoking', value: '', level: 'MUST' },
     { category: 'Cleanliness', value: '', level: 'PREFERRED' },
+    { category: 'Food habits', value: '', level: 'PREFERRED' },
+    { category: 'Smoking', value: '', level: 'MUST' },
+    { category: 'Drinking', value: '', level: 'PREFERRED' },
   ]);
 
   // Step 5: Daily schedule
@@ -103,8 +110,9 @@ export default function Onboarding() {
   const [approximate, setApproximate] = useState(true);
   const [addingBlock, setAddingBlock] = useState(false);
 
-  // Step 6: Visibility
-  const [visibility, setVisibility] = useState('PUBLIC');
+  // Step 6: Visibility (defaults to HIDDEN / private until user opts in)
+  const [visibility, setVisibility] = useState('HIDDEN');
+  const [onboardingChecklist, setOnboardingChecklist] = useState(null);
 
   useEffect(() => {
     loadAll();
@@ -125,9 +133,12 @@ export default function Onboarding() {
       const scheds = schedRes.data.schedules || [];
 
       setDisplayName(prof.displayName || '');
+      setAvatarUrl(prof.avatarUrl || googlePrefilled?.avatarUrl || '');
+      setShowAvatar(Boolean(prof.showAvatar));
       setBio(prof.bio || '');
       setOccupationType(prof.occupationType || '');
-      setVisibility(prof.visibility || 'PUBLIC');
+      setVisibility(prof.visibility || 'HIDDEN');
+      setOnboardingChecklist(prof.onboarding || null);
 
       if (prefs.movePreference) {
         setMoveWindowStart(toDateInput(prefs.movePreference.moveWindowStart));
@@ -216,6 +227,7 @@ export default function Onboarding() {
       await api.put('/profile/me', {
         displayName: displayName.trim(),
         bio: bio.trim(),
+        showAvatar,
       });
       return true;
     }
@@ -303,8 +315,14 @@ export default function Onboarding() {
       const ok = await saveStep(step);
       if (!ok) return;
       if (user?.id) localStorage.setItem(storageKey(user.id), String(step));
-      toast.info('Progress saved — you can resume onboarding anytime.');
-      navigate('/matches');
+      if (user?.onboardingCompleted) {
+        toast.info('Progress saved.');
+        navigate('/profile');
+      } else {
+        toast.info('Progress saved — sign back in anytime to finish onboarding.');
+        await logout();
+        navigate('/login');
+      }
     } catch (err) {
       setError(err.response?.data?.error?.message || 'Unable to save progress.');
     } finally {
@@ -359,22 +377,26 @@ export default function Onboarding() {
     }
     setSaving(true);
     try {
-      await api.put('/profile/me', {
-        displayName: displayName.trim(),
-        bio: bio.trim(),
-        occupationType: occupationType.trim(),
+      await api.post('/profile/onboarding/complete', {
         visibility,
-        status: 'ACTIVE',
+        showAvatar,
       });
+      await refreshUser();
       if (user?.id) localStorage.removeItem(storageKey(user.id));
       toast.success(
         visibility === 'PUBLIC'
-          ? 'Profile published! Explore your compatible matches.'
-          : 'Profile saved with your chosen visibility.',
+          ? 'Onboarding complete! Explore your compatible matches.'
+          : 'Onboarding complete! Your profile is saved privately.',
       );
-      navigate('/matches', { replace: true });
+      navigate(visibility === 'PUBLIC' ? '/matches' : '/profile', { replace: true });
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Unable to publish profile.');
+      setError(err.response?.data?.error?.message || 'Please complete all required onboarding fields first.');
+      try {
+        const refreshed = await api.get('/profile/me');
+        setOnboardingChecklist(refreshed.data?.profile?.onboarding || null);
+      } catch {
+        // ignore refresh error
+      }
     } finally {
       setSaving(false);
     }
@@ -486,6 +508,23 @@ export default function Onboarding() {
             {/* Step 1: Basic Profile */}
             {step === 1 ? (
               <div className="space-y-4">
+                <CameraPhotoCapture
+                  avatarUrl={avatarUrl || null}
+                  showAvatar={showAvatar}
+                  initials={(displayName || user?.email || 'RM').slice(0, 2).toUpperCase()}
+                  onPhotoChange={(data) => {
+                    setAvatarUrl(data?.avatarUrl || '');
+                    if (typeof data?.showAvatar === 'boolean') setShowAvatar(data.showAvatar);
+                  }}
+                  onShowAvatarChange={(checked) => setShowAvatar(checked)}
+                />
+
+                {googlePrefilled?.needsDisplayName && displayName.trim().length < 2 ? (
+                  <div className="rounded-control border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+                    Your Google account did not share a name. Please enter your full name below to continue.
+                  </div>
+                ) : null}
+
                 <FormField
                   id="ob-displayName"
                   label="Display name"
@@ -890,14 +929,21 @@ export default function Onboarding() {
                 <FormField
                   id="ob-visibility"
                   label="Discovery visibility"
-                  hint="Public lets compatible roommates discover your summary (never your email, phone, or exact address)."
+                  hint="Profiles stay private by default until you explicitly choose to become discoverable."
                 >
                   <Select id="ob-visibility" value={visibility} onChange={(e) => setVisibility(e.target.value)}>
-                    <option value="PUBLIC">Public — visible in roommate discovery</option>
+                    <option value="HIDDEN">Hidden — stay private (default)</option>
                     <option value="PRIVATE">Private — hidden from discovery</option>
-                    <option value="HIDDEN">Hidden — draft mode</option>
+                    <option value="PUBLIC">Public — visible in roommate discovery</option>
                   </Select>
                 </FormField>
+
+                {onboardingChecklist?.missingFields?.length > 0 ? (
+                  <div className="rounded-control border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 space-y-1">
+                    <p className="font-semibold">Still needed before publishing:</p>
+                    <p>{onboardingChecklist.missingFields.join(' · ')}</p>
+                  </div>
+                ) : null}
 
                 <div className="flex items-start gap-2.5 rounded-control border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-900">
                   <CheckCircleIcon size={16} className="mt-0.5 text-emerald-600" />

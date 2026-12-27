@@ -1,6 +1,6 @@
 const { Router } = require('express');
 const rateLimit = require('express-rate-limit');
-const { requireAuth } = require('../../middleware/auth');
+const { requireAuth, requireOnboardingComplete } = require('../../middleware/auth');
 const { validate } = require('../../middleware/validate');
 const {
   listConversationsHandler,
@@ -32,7 +32,7 @@ const messageLimiter = rateLimit({
   },
 });
 
-router.use('/conversations', requireAuth);
+router.use('/conversations', requireAuth, requireOnboardingComplete);
 
 router.get('/conversations', listConversationsHandler);
 router.get(

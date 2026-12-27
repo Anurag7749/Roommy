@@ -101,12 +101,25 @@ async function authenticateSocket(socket, next) {
         status: 'ACTIVE',
       },
       include: {
-        user: { select: { id: true, status: true } },
+        user: {
+          select: {
+            id: true,
+            status: true,
+            emailVerifiedAt: true,
+            profile: { select: { onboardingCompletedAt: true } },
+          },
+        },
       },
     });
 
     if (!session || session.expiresAt <= new Date() || !session.user || session.user.status === 'DELETED') {
       return next(new Error('AUTH_REQUIRED'));
+    }
+    if (!session.user.emailVerifiedAt) {
+      return next(new Error('EMAIL_NOT_VERIFIED'));
+    }
+    if (!session.user.profile?.onboardingCompletedAt) {
+      return next(new Error('ONBOARDING_REQUIRED'));
     }
 
     socket.data.userId = session.userId;

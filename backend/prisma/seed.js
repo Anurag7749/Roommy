@@ -20,21 +20,25 @@ async function seedUser({
   password,
   schedules,
 }) {
+  const normalizedEmail = email.trim().toLowerCase();
+  const now = new Date();
   const passwordHash = await bcrypt.hash(password, 10);
   const user = await prisma.user.upsert({
-    where: { email },
-    update: { role },
+    where: { email: normalizedEmail },
+    update: { role, emailVerifiedAt: now },
     create: {
-      email,
+      email: normalizedEmail,
       passwordHash,
       role,
       status: 'ACTIVE',
+      emailVerifiedAt: now,
       profile: {
         create: {
           displayName,
           occupationType,
           bio,
           visibility: 'PUBLIC',
+          onboardingCompletedAt: now,
           moveWindowStart: new Date(moveStart),
           moveWindowEnd: new Date(moveEnd),
           moveFlexibilityDays: 7,

@@ -17,7 +17,10 @@ function errorHandler(err, req, res, next) {
   } else if (err && err.code === 'P2002') {
     status = 409;
     code = ERROR_CODES.CONFLICT;
-    message = 'A record with these details already exists';
+    const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+    message = target.toLowerCase().includes('email')
+      ? 'An account with this email already exists. Please log in.'
+      : 'A record with these details already exists';
   } else if (err && err.code === 'P2025') {
     status = 404;
     code = ERROR_CODES.RESOURCE_NOT_FOUND;

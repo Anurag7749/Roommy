@@ -98,11 +98,21 @@ enum ReportStatus {
   DISMISSED
 }
 
+enum LivenessStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  PASSED
+  RETRY_REQUIRED
+  REVIEW_REQUIRED
+  EXPIRED
+  FAILED
+}
+
 model User {
   id              String        @id @default(uuid()) @db.Uuid
   email           String        @unique
   phone           String?       @unique
-  passwordHash    String        @map("password_hash")
+  passwordHash    String?       @map("password_hash")
   role            UserRole      @default(USER)
   status          AccountStatus @default(ACTIVE)
   emailVerifiedAt DateTime?     @map("email_verified_at")
@@ -114,6 +124,9 @@ model User {
 
   sessions             Session[]
   resets               PasswordReset[]
+  emailVerifications   EmailVerification[]
+  oauthAccounts        OAuthAccount[]
+  livenessChallenges   LivenessChallenge[]
   profile              UserProfile?
   lifestylePreferences LifestylePreference[]
   locationPreference   LocationPreference?
@@ -139,16 +152,19 @@ model User {
 model UserProfile {
   id                  String            @id @default(uuid()) @db.Uuid
   userId              String            @unique @map("user_id") @db.Uuid
-  displayName         String?           @map("display_name")
-  bio                 String?
-  occupationType      String?           @map("occupation_type")
-  currentCity         String?           @map("current_city")
-  visibility          ProfileVisibility  @default(PUBLIC)
-  scheduleVisibility  ScheduleVisibility @default(SUMMARY) @map("schedule_visibility")
-  moveWindowStart     DateTime?         @map("move_window_start")
-  moveWindowEnd       DateTime?         @map("move_window_end")
-  moveFlexibilityDays Int?              @map("move_flexibility_days")
-  freshnessUpdatedAt  DateTime          @default(now()) @map("freshness_updated_at")
+  displayName           String?            @map("display_name")
+  avatarUrl             String?            @map("avatar_url")
+  showAvatar            Boolean            @default(false) @map("show_avatar")
+  bio                   String?
+  occupationType        String?            @map("occupation_type")
+  currentCity           String?            @map("current_city")
+  visibility            ProfileVisibility  @default(HIDDEN)
+  scheduleVisibility    ScheduleVisibility @default(SUMMARY) @map("schedule_visibility")
+  moveWindowStart       DateTime?          @map("move_window_start")
+  moveWindowEnd         DateTime?          @map("move_window_end")
+  moveFlexibilityDays   Int?               @map("move_flexibility_days")
+  onboardingCompletedAt DateTime?          @map("onboarding_completed_at")
+  freshnessUpdatedAt    DateTime           @default(now()) @map("freshness_updated_at")
   createdAt           DateTime          @default(now()) @map("created_at")
   updatedAt           DateTime          @updatedAt @map("updated_at")
 
@@ -249,6 +265,57 @@ model PasswordReset {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([status, expiresAt])
+}
+
+model EmailVerification {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  status    String    @default("PENDING")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([status, expiresAt])
+}
+
+model OAuthAccount {
+  id                String   @id @default(uuid()) @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  provider          String
+  providerAccountId String   @map("provider_account_id")
+  email             String?
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@unique([userId, provider])
+  @@index([userId])
+}
+
+model LivenessChallenge {
+  id          String         @id @default(uuid()) @db.Uuid
+  userId      String         @map("user_id") @db.Uuid
+  nonceHash   String         @unique @map("nonce_hash")
+  sequence    String[]
+  status      LivenessStatus @default(IN_PROGRESS)
+  attempts    Int            @default(0)
+  maxAttempts Int            @default(3) @map("max_attempts")
+  expiresAt   DateTime       @map("expires_at")
+  completedAt DateTime?      @map("completed_at")
+  summary     Json?
+  createdAt   DateTime       @default(now()) @map("created_at")
+  updatedAt   DateTime       @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
   @@index([status, expiresAt])
 }
 
@@ -370,7 +437,9 @@ model VerificationRecord {
   providerRef String?   @map("provider_ref")
   status      String
   checkedAt   DateTime  @default(now()) @map("checked_at")
+  completedAt DateTime? @map("completed_at")
   expiresAt   DateTime? @map("expires_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 

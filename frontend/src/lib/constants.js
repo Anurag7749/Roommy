@@ -7,12 +7,13 @@ export const CATEGORY_LABELS = [
 ];
 
 export const LIFESTYLE_SUGGESTIONS = [
-  { category: 'Smoking', placeholder: 'no / yes / outdoors' },
   { category: 'Cleanliness', placeholder: 'high / medium / relaxed' },
+  { category: 'Food habits', placeholder: 'vegetarian / non-veg / vegan / eggetarian' },
+  { category: 'Smoking', placeholder: 'no / yes / outdoors' },
+  { category: 'Drinking', placeholder: 'no / socially / occasionally' },
   { category: 'Guests', placeholder: 'rare / occasional / frequent' },
   { category: 'Pets', placeholder: 'no / yes / ok-with-pets' },
   { category: 'Quiet hours', placeholder: 'strict / moderate / flexible' },
-  { category: 'Cooking', placeholder: 'vegetarian / any / rarely' },
 ];
 
 export const COMMON_TIMEZONES = [

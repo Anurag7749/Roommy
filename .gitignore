@@ -14,11 +14,14 @@ build/
 !.env.example
 !.env.*.example
 
-# Secrets & local TLS certificates
+# Secrets, OAuth downloads & local TLS certificates
 *.pem
 *.key
 *.crt
 *.p12
+client_secret*.json
+*service-account*.json
+.google/
 
 # Logs, PIDs & dev server output
 logs/
@@ -49,8 +52,11 @@ blob-report/
 *.sqlite
 *.sqlite3
 
-# Local uploads (if added later)
+# Local uploads, private photo storage & downloaded ML models
 uploads/
+.private-storage/
+private-storage/
+*.task
 
 # Docker local overrides
 docker-compose.override.yml

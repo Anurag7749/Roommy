@@ -1,6 +1,10 @@
 const { z } = require('zod');
 const { validate } = require('../../middleware/validate');
 
+function normalizeEmail(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
 const emailSchema = z
   .string({
     required_error: 'Email is required',
@@ -28,8 +32,15 @@ const registerSchema = z
     email: emailSchema,
     password: passwordSchema,
     phone: phoneSchema.optional(),
-    acceptTerms: z.boolean().optional(),
-    confirmAge18: z.boolean().optional(),
+    acceptTerms: z.literal(true, {
+      errorMap: () => ({ message: 'You must accept the Terms and Conditions' }),
+    }),
+    acceptPrivacy: z.literal(true, {
+      errorMap: () => ({ message: 'You must accept the Privacy Policy' }),
+    }),
+    confirmAge18: z.literal(true, {
+      errorMap: () => ({ message: 'You must be at least 18 years old to register' }),
+    }),
   })
   .strict();
 
@@ -57,6 +68,57 @@ const confirmRecoverySchema = z
   })
   .strict();
 
+const verifyEmailSchema = z
+  .object({
+    token: z
+      .string({ required_error: 'Verification token is required' })
+      .trim()
+      .min(32, 'Invalid verification token')
+      .max(128, 'Invalid verification token'),
+  })
+  .strict();
+
+const resendVerificationSchema = z
+  .object({
+    email: emailSchema,
+  })
+  .strict();
+
+const googleTokenSchema = z
+  .object({
+    idToken: z
+      .string({ required_error: 'Google credential is required' })
+      .trim()
+      .min(20, 'Invalid Google credential')
+      .max(8192, 'Invalid Google credential'),
+  })
+  .strict();
+
+const googleSignupSchema = z
+  .object({
+    idToken: z
+      .string({ required_error: 'Google credential is required' })
+      .trim()
+      .min(20, 'Invalid Google credential')
+      .max(8192, 'Invalid Google credential'),
+    displayName: z
+      .string()
+      .trim()
+      .min(2, 'Display name must be at least 2 characters')
+      .max(50, 'Display name must be at most 50 characters')
+      .optional(),
+    acceptTerms: z.literal(true, {
+      errorMap: () => ({ message: 'You must accept the Terms and Conditions' }),
+    }),
+    acceptPrivacy: z.literal(true, {
+      errorMap: () => ({ message: 'You must accept the Privacy Policy' }),
+    }),
+    confirmAge18: z.literal(true, {
+      errorMap: () => ({ message: 'You must be at least 18 years old to register' }),
+    }),
+  })
+  .strict();
+
 const sessionIdParamSchema = z
   .object({
     id: z.string().uuid('Invalid session ID'),
@@ -74,10 +136,15 @@ const changePasswordSchema = z
   });
 
 module.exports = {
+  normalizeEmail,
   registerSchema,
   loginSchema,
   recoverySchema,
   confirmRecoverySchema,
+  verifyEmailSchema,
+  resendVerificationSchema,
+  googleTokenSchema,
+  googleSignupSchema,
   sessionIdParamSchema,
   changePasswordSchema,
   validate,

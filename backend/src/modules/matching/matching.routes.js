@@ -1,6 +1,6 @@
 const { Router } = require('express');
 const rateLimit = require('express-rate-limit');
-const { requireAuth } = require('../../middleware/auth');
+const { requireAuth, requireOnboardingComplete } = require('../../middleware/auth');
 const { validate } = require('../../middleware/validate');
 const { listMatchesHandler, getMatchDetailHandler } = require('./matching.controller');
 const { matchesQuerySchema, matchIdParamSchema } = require('./matching.validation');
@@ -23,7 +23,7 @@ const discoveryLimiter = rateLimit({
   },
 });
 
-router.use('/matches', requireAuth, discoveryLimiter);
+router.use('/matches', requireAuth, requireOnboardingComplete, discoveryLimiter);
 
 router.get('/matches', validate(matchesQuerySchema, 'query'), listMatchesHandler);
 router.get('/matches/:id', validate(matchIdParamSchema, 'params'), getMatchDetailHandler);

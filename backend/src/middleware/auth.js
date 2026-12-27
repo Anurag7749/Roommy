@@ -23,7 +23,15 @@ async function requireAuth(req, res, next) {
             phone: true,
             role: true,
             status: true,
+            emailVerifiedAt: true,
             createdAt: true,
+            profile: {
+              select: {
+                onboardingCompletedAt: true,
+                visibility: true,
+                displayName: true,
+              },
+            },
           },
         },
       },
@@ -46,6 +54,10 @@ async function requireAuth(req, res, next) {
       return next(unauthorized('Session invalid'));
     }
 
+    if (!session.user.emailVerifiedAt) {
+      return next(forbidden('Please verify your email address before accessing this feature.'));
+    }
+
     const lastSeenMs = session.lastSeenAt ? new Date(session.lastSeenAt).getTime() : 0;
     if (now.getTime() - lastSeenMs >= SESSION_LAST_SEEN_THROTTLE_MS) {
       await prisma.session
@@ -57,12 +69,29 @@ async function requireAuth(req, res, next) {
     }
 
     req.session = session;
-    req.user = session.user;
+    req.user = {
+      id: session.user.id,
+      email: session.user.email,
+      phone: session.user.phone,
+      role: session.user.role,
+      status: session.user.status,
+      emailVerified: Boolean(session.user.emailVerifiedAt),
+      onboardingCompleted: Boolean(session.user.profile?.onboardingCompletedAt),
+      visibility: session.user.profile?.visibility || 'HIDDEN',
+      createdAt: session.user.createdAt,
+    };
     req.userId = session.userId;
     return next();
   } catch (err) {
     return next(err);
   }
+}
+
+function requireOnboardingComplete(req, res, next) {
+  if (!req.user || !req.user.onboardingCompleted) {
+    return next(forbidden('Please complete your profile onboarding before accessing this feature.'));
+  }
+  return next();
 }
 
 function requireRole(allowedRoles) {
@@ -75,4 +104,4 @@ function requireRole(allowedRoles) {
   };
 }
 
-module.exports = { requireAuth, requireRole, SESSION_COOKIE_NAME };
+module.exports = { requireAuth, requireOnboardingComplete, requireRole, SESSION_COOKIE_NAME };

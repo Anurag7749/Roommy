@@ -27,6 +27,7 @@ const updateProfileSchema = z
     bio: bioSchema.optional(),
     occupationType: optionalTextSchema('Occupation type').optional(),
     currentCity: optionalTextSchema('Current city').nullable().optional(),
+    showAvatar: z.boolean().optional(),
     visibility: visibilitySchema.optional(),
     scheduleVisibility: scheduleVisibilitySchema.optional(),
     status: accountStatusUpdateSchema.optional(),
@@ -36,4 +37,17 @@ const updateProfileSchema = z
     message: 'At least one profile field is required',
   });
 
-module.exports = { updateProfileSchema, visibilitySchema, scheduleVisibilitySchema, accountStatusUpdateSchema };
+const completeOnboardingSchema = z
+  .object({
+    visibility: visibilitySchema.default('HIDDEN'),
+    showAvatar: z.boolean().optional(),
+  })
+  .strict();
+
+module.exports = {
+  updateProfileSchema,
+  completeOnboardingSchema,
+  visibilitySchema,
+  scheduleVisibilitySchema,
+  accountStatusUpdateSchema,
+};

@@ -31,10 +31,21 @@ const auditLogsQuerySchema = z
   })
   .strict();
 
+const adminVerificationRecordsQuerySchema = z
+  .object({
+    userId: z.string().uuid('Invalid user ID').optional(),
+    type: z.string().trim().max(60).optional(),
+    status: z.string().trim().max(60).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .strict();
+
 module.exports = {
   reportIdParamSchema,
   adminReportsQuerySchema,
   reportActionSchema,
   auditLogsQuerySchema,
+  adminVerificationRecordsQuerySchema,
 };
 

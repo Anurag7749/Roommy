@@ -1,6 +1,7 @@
 const prisma = require('../../lib/prisma');
 const { notFound } = require('../../lib/errors');
 const { getBlockedUserIds } = require('../../lib/blocks');
+const { resolvePublicAvatarUrl } = require('../../lib/photoStorage');
 const { calculateCompatibility, SCORE_VERSION, SCORING_WEIGHTS } = require('./scoring');
 
 const MATCH_USER_INCLUDE = {
@@ -18,6 +19,7 @@ function canonicalPair(idA, idB) {
 function isSufficientlyComplete(user) {
   if (!user || user.status !== 'ACTIVE') return false;
   if (!user.profile || user.profile.visibility !== 'PUBLIC') return false;
+  if (!user.profile.onboardingCompletedAt) return false;
   if (!user.profile.displayName || user.profile.displayName.trim().length < 2) return false;
 
   const hasLocation = Boolean(user.locationPreference?.cityId);
@@ -49,6 +51,7 @@ function toSafeCandidatePreview(candidate, includeFullBio = false) {
   return {
     userId: candidate.id,
     displayName: candidate.profile?.displayName || null,
+    avatarUrl: resolvePublicAvatarUrl(candidate.profile),
     occupationType: candidate.profile?.occupationType || null,
     bio: includeFullBio ? bio : bio.length > 160 ? `${bio.slice(0, 157)}...` : bio,
     location: candidate.locationPreference
@@ -172,6 +175,7 @@ async function listMatches(currentUserId, query) {
       is: {
         visibility: 'PUBLIC',
         displayName: { not: null },
+        onboardingCompletedAt: { not: null },
       },
     },
   };

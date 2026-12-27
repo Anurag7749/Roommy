@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
 import ConfirmModal from '../components/ConfirmModal';
+import GoogleAuthButton from '../components/auth/GoogleAuthButton';
 import PasswordInput, { PasswordStrengthMeter } from '../components/auth/PasswordInput';
 import { useAuth } from '../context/AuthContext';
 import api from '../lib/api';
@@ -70,9 +71,12 @@ export default function Safety() {
   const [pendingBlockId, setPendingBlockId] = useState(null);
   const [blocking, setBlocking] = useState(false);
 
-  // Security / Sessions / Password / Verification
+  // Security / Sessions / Password / Verification / OAuth
   const [sessions, setSessions] = useState([]);
   const [verification, setVerification] = useState(null);
+  const [oauthAccounts, setOauthAccounts] = useState([]);
+  const [hasPassword, setHasPassword] = useState(true);
+  const [unlinkingGoogle, setUnlinkingGoogle] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
@@ -90,12 +94,13 @@ export default function Safety() {
     setLoading(true);
     setError('');
     try {
-      const [blocksRes, reportsRes, connsRes, sessRes, verRes] = await Promise.all([
+      const [blocksRes, reportsRes, connsRes, sessRes, verRes, oauthRes] = await Promise.all([
         api.get('/blocks'),
         api.get('/reports/mine'),
         api.get('/connections'),
         api.get('/auth/sessions'),
         api.get('/auth/verification'),
+        api.get('/auth/oauth'),
       ]);
       setBlocks(blocksRes.data.blocks || []);
       setReports(reportsRes.data.reports || []);
@@ -104,6 +109,8 @@ export default function Safety() {
       );
       setSessions(sessRes.data.sessions || []);
       setVerification(verRes.data.verification || null);
+      setOauthAccounts(oauthRes.data.accounts || []);
+      setHasPassword(oauthRes.data.hasPassword !== false);
     } catch (err) {
       setError(err.response?.data?.error?.message || 'Unable to load Safety & Trust Centre.');
     } finally {
@@ -483,45 +490,128 @@ export default function Safety() {
               </Card>
 
               {/* Change Password */}
-              <Card padding="md" className="lg:col-span-5 space-y-4">
+              <div className="lg:col-span-5 space-y-4">
+              <Card padding="md" className="space-y-4">
                 <div>
                   <h2 className="text-base font-semibold text-navy">Change password</h2>
                   <p className="text-xs text-ink-muted">
-                    Updating your password revokes all other active sessions immediately.
+                    {hasPassword
+                      ? 'Updating your password revokes all other active sessions immediately.'
+                      : 'This account currently uses Google Sign-In only.'}
                   </p>
                 </div>
 
-                <form onSubmit={handleChangePassword} className="space-y-3.5">
-                  <FormField id="sec-cur" label="Current password" required>
-                    <PasswordInput
-                      id="sec-cur"
-                      autoComplete="current-password"
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                    />
-                  </FormField>
-                  <FormField id="sec-new" label="New password" required>
-                    <PasswordInput
-                      id="sec-new"
-                      autoComplete="new-password"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                    />
-                    <PasswordStrengthMeter password={newPassword} />
-                  </FormField>
-                  <FormField id="sec-confirm" label="Confirm new password" required>
-                    <PasswordInput
-                      id="sec-confirm"
-                      autoComplete="new-password"
-                      value={confirmNewPassword}
-                      onChange={(e) => setConfirmNewPassword(e.target.value)}
-                    />
-                  </FormField>
-                  <Button type="submit" fullWidth loading={changingPass}>
-                    Update password
-                  </Button>
-                </form>
+                {hasPassword ? (
+                  <form onSubmit={handleChangePassword} className="space-y-3.5">
+                    <FormField id="sec-cur" label="Current password" required>
+                      <PasswordInput
+                        id="sec-cur"
+                        autoComplete="current-password"
+                        value={currentPassword}
+                        onChange={(e) => setCurrentPassword(e.target.value)}
+                      />
+                    </FormField>
+                    <FormField id="sec-new" label="New password" required>
+                      <PasswordInput
+                        id="sec-new"
+                        autoComplete="new-password"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                      />
+                      <PasswordStrengthMeter password={newPassword} />
+                    </FormField>
+                    <FormField id="sec-confirm" label="Confirm new password" required>
+                      <PasswordInput
+                        id="sec-confirm"
+                        autoComplete="new-password"
+                        value={confirmNewPassword}
+                        onChange={(e) => setConfirmNewPassword(e.target.value)}
+                      />
+                    </FormField>
+                    <Button type="submit" fullWidth loading={changingPass}>
+                      Update password
+                    </Button>
+                  </form>
+                ) : (
+                  <div className="space-y-3 rounded-control border border-border bg-surface-subtle p-3.5 text-xs text-ink-secondary">
+                    <p>You can add a password anytime using password recovery if you also want email/password login.</p>
+                    <Link
+                      to="/forgot-password"
+                      className="inline-block font-semibold text-accent underline hover:text-accent-hover"
+                    >
+                      Set a password via recovery
+                    </Link>
+                  </div>
+                )}
               </Card>
+
+              <Card padding="md" className="space-y-3">
+                <div>
+                  <h2 className="text-base font-semibold text-navy">Connected Google account</h2>
+                  <p className="text-xs text-ink-muted">
+                    Google accounts are never linked automatically by email. Link explicitly here to enable Google login.
+                  </p>
+                </div>
+                {(() => {
+                  const googleLinked = oauthAccounts.find((a) => a.provider === 'GOOGLE');
+                  if (googleLinked) {
+                    return (
+                      <div className="space-y-3">
+                        <div className="rounded-control border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs">
+                          <p className="font-semibold text-emerald-900">Google linked</p>
+                          <p className="text-emerald-800">{googleLinked.email || 'Connected Google account'}</p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="danger-outline"
+                          size="sm"
+                          fullWidth
+                          disabled={!hasPassword || unlinkingGoogle}
+                          loading={unlinkingGoogle}
+                          onClick={async () => {
+                            setUnlinkingGoogle(true);
+                            setError('');
+                            try {
+                              await api.delete('/auth/google/link');
+                              toast.success('Google account disconnected.');
+                              await loadAll();
+                            } catch (err) {
+                              setError(err.response?.data?.error?.message || 'Unable to disconnect Google account.');
+                            } finally {
+                              setUnlinkingGoogle(false);
+                            }
+                          }}
+                        >
+                          Disconnect Google
+                        </Button>
+                        {!hasPassword ? (
+                          <p className="text-[11px] text-ink-muted">
+                            Set a password first so you do not lock yourself out of your account.
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  }
+                  return (
+                    <GoogleAuthButton
+                      mode="link"
+                      label="Link Google account"
+                      onCredential={async (idToken) => {
+                        setError('');
+                        try {
+                          await api.post('/auth/google/link', { idToken });
+                          toast.success('Google account linked! You can now use Log in with Google.');
+                          await loadAll();
+                        } catch (err) {
+                          setError(err.response?.data?.error?.message || 'Unable to link Google account.');
+                        }
+                      }}
+                      onError={(msg) => setError(msg)}
+                    />
+                  );
+                })()}
+              </Card>
+              </div>
             </div>
           ) : null}
 
@@ -559,9 +649,31 @@ export default function Safety() {
               </div>
 
               <div className="rounded-control border border-border bg-surface-subtle p-4 text-xs text-ink-secondary space-y-1">
-                <p className="font-semibold text-navy">Privacy-first verification design</p>
+                <p className="font-semibold text-navy">Experimental blink &amp; nod camera check (internal only)</p>
                 <p>
-                  ROOMMY stores only verification metadata (type, status, check/expiry timestamps)—never raw identity documents or provider secrets.
+                  Available optionally inside your Profile photo card. Processed locally in your browser—no raw video or facial biometric templates are saved.
+                  This experimental check is never shown as a public genuine/verified badge and does not replace production-grade identity verification.
+                </p>
+              </div>
+
+              <div className="rounded-control border border-border bg-surface-subtle p-4 text-xs text-ink-secondary space-y-2">
+                <p className="font-semibold text-navy">Revoking camera permission in your browser</p>
+                <ul className="list-disc pl-4 space-y-1">
+                  <li><strong>Chrome / Edge:</strong> Click the site info icon beside the address bar → Site settings → Camera → Block or Reset.</li>
+                  <li><strong>Safari (iOS/macOS):</strong> Settings → Safari → Camera (or Websites → Camera on macOS) → Deny.</li>
+                  <li><strong>Firefox:</strong> Click the lock icon beside the address bar → Permissions → Camera → Block.</li>
+                </ul>
+                <p className="text-[11px] text-ink-muted">
+                  You can replace or delete your profile photo, change profile visibility, or delete your account anytime from{' '}
+                  <Link to="/profile" className="font-semibold text-accent underline">Your profile</Link>.
+                </p>
+              </div>
+
+              <div className="rounded-control border border-border bg-surface-subtle p-4 text-xs text-ink-secondary space-y-1">
+                <p className="font-semibold text-navy">Privacy-first verification design &amp; retention</p>
+                <p>
+                  ROOMMY stores only verification metadata (user ID, method, status, creation/completion/expiry timestamps)—never raw identity documents, raw camera video, or facial templates.
+                  Expired camera challenges are pruned after 30 days by maintenance jobs, and all verification metadata and stored photos are deleted immediately when you delete your account.
                 </p>
               </div>
             </div>

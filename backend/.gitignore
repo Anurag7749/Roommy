@@ -11,11 +11,14 @@ build/
 !.env.example
 !.env.*.example
 
-# Secrets & local TLS certificates
+# Secrets, OAuth downloads & local TLS certificates
 *.pem
 *.key
 *.crt
 *.p12
+client_secret*.json
+*service-account*.json
+.google/
 
 # Logs, PIDs & dev server output
 logs/
@@ -42,8 +45,10 @@ coverage/
 *.sqlite
 *.sqlite3
 
-# Local uploads (if added later)
+# Local uploads & private photo storage
 uploads/
+.private-storage/
+private-storage/
 
 # Caches & temporary files
 .vite/
