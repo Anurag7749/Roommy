@@ -52,11 +52,17 @@ blob-report/
 *.sqlite
 *.sqlite3
 
-# Local uploads, private photo storage & downloaded ML models
+# Local uploads, private photo storage & ad-hoc ML models
+# (Self-hosted MediaPipe Face Landmarker assets under frontend/public/mediapipe/ are intentionally tracked.)
 uploads/
 .private-storage/
 private-storage/
 *.task
+*.tflite
+!frontend/public/mediapipe/models/face_landmarker.task
+!frontend/public/mediapipe/wasm/*
+*.partial
+*.download
 
 # Docker local overrides
 docker-compose.override.yml

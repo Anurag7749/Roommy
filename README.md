@@ -4,7 +4,7 @@ Peer-to-peer roommate discovery and lifestyle compatibility platform. Built arou
 
 ## Tech Stack
 
-- **Frontend**: React 18, Vite 5, Tailwind CSS 3.4, MediaPipe Face Landmarker (`@mediapipe/tasks-vision`, lazily loaded)
+- **Frontend**: React 18, Vite 5, Tailwind CSS 3.4, MediaPipe Face Landmarker (`@mediapipe/tasks-vision` `^1.5.0`, lazily loaded with self-hosted WASM & model assets)
 - **Backend**: Node.js, Express 4, Zod validation, Helmet, Pino structured logging, `sharp`, `google-auth-library`
 - **Database**: PostgreSQL 16 + Prisma 6 (6 versioned migrations)
 - **Realtime**: Socket.IO 4 (Redis 7 provisioned for future horizontal scaling)
@@ -35,8 +35,10 @@ Peer-to-peer roommate discovery and lifestyle compatibility platform. Built arou
    - Explains why camera permission is requested before opening the camera; never uploads before explicit **Confirm photo**; stops all tracks on close/confirm/unmount/`pagehide`.
    - Backend validates actual image bytes via `sharp` (JPEG/PNG/WebP only), enforces size (`5 MB`) and dimension (`200×200`–`4096×4096`) limits, re-encodes to WebP stripping **all EXIF/GPS/XMP/IPTC metadata**, stores privately under random 48-hex filenames, and serves exclusively via authenticated HMAC-SHA256 short-lived signed URLs (`300s` TTL).
 5. **Experimental Blink & Head Nod Camera Challenge (Stage 5)**
-   - Integrated directly into `CameraPhotoCapture` using MediaPipe Face Landmarker **locally in browser memory** (zero raw video or biometric templates stored).
-   - Server issues randomized challenge order (`BLINK -> NOD` or `NOD -> BLINK`), hashed CSPRNG nonce, 120s expiry, retry limit (`3`), and rate limits; rejects client-supplied `verified: true` flags and replay attempts.
+   - Integrated directly into `CameraPhotoCapture` using MediaPipe Face Landmarker (`@mediapipe/tasks-vision` `^1.5.0`) **locally in browser memory** with **self-hosted WASM and model assets** under `frontend/public/mediapipe/` (no external CDN dependency; zero raw video or biometric templates stored).
+   - Strict initialization order: acquires camera stream → attaches `<video>` and waits for metadata & decodable frame → verifies local asset availability (rejecting SPA `text/html` fallbacks) → initializes or reuses a singleton detector (25s timeout, GPU→CPU fallback, strictly monotonic timestamps) → enables the challenge only when ready.
+   - Includes a working **Retry** button that reuses healthy resources and reinitializes failed ones, plus distinct user-facing errors (`PERMISSION_DENIED`, `CAMERA_UNAVAILABLE`, `CAMERA_IN_USE`, `MODEL_MISSING`, `WASM_LOAD_FAILED`, `INIT_TIMEOUT`, `UNSUPPORTED_BROWSER`, `DETECTOR_INIT_FAILED`) and real-time framing/lighting guidance.
+   - Uses multi-frame blink detection (eye blendshapes with EAR fallback) and calibrated pitch-based head-nod tracking across randomized server-issued order (`BLINK -> NOD` or `NOD -> BLINK`), hashed CSPRNG nonce, 120s expiry, retry limit (`3`), and rate limits; rejects client-supplied `verified: true` flags and replay attempts.
    - **Limitations:** Experimental UX check only—does **not** guarantee identity or defend against sophisticated spoofing/virtual cameras. No public `"100% genuine"` / `"verified real person"` badge is ever displayed.
 6. **Photo Privacy, Verification Records & Account Controls (Stage 6)**
    - `VerificationRecord` stores minimal metadata only (`userId`, `type`, `status`, `createdAt`, `checkedAt`, `completedAt`, `expiresAt`, admin-only `providerRef`).
@@ -81,10 +83,23 @@ Peer-to-peer roommate discovery and lifestyle compatibility platform. Built arou
 ## Camera Permission Requirements & Privacy
 
 - Camera APIs (`getUserMedia`) require **HTTPS** in production (`http://localhost` works in local development).
+- Production Nginx ([frontend/nginx.conf](frontend/nginx.conf)) sets `Permissions-Policy "geolocation=(), microphone=(), camera=(self)"` so same-origin camera capture works in deployed containers.
 - Camera access is requested only after explicit user interaction and explanation.
 - Users can revoke camera permission anytime via browser settings (Chrome/Edge: Site settings → Camera; Safari: Settings → Safari → Camera; Firefox: Lock icon → Permissions → Camera), documented in-app at `/safety`.
 - No raw camera video or facial biometric templates are uploaded or stored.
 - Expired `LivenessChallenge` records are pruned after `LIVENESS_RETENTION_DAYS` (default `30` days) by `npm run job:maintenance -w backend`.
+
+### Self-Hosted Facial Detection Assets
+
+Facial landmark detection loads locally from `frontend/public/mediapipe/` (copied to `frontend/dist/mediapipe/` on build) using Vite's `BASE_URL`—no runtime CDN requests are required:
+
+- `frontend/public/mediapipe/models/face_landmarker.task` (`3,758,596` bytes)
+- `frontend/public/mediapipe/wasm/vision_wasm_internal.js` (`345,233` bytes)
+- `frontend/public/mediapipe/wasm/vision_wasm_internal.wasm` (`13,793,926` bytes)
+- `frontend/public/mediapipe/wasm/vision_wasm_module_internal.js` (`345,266` bytes)
+- `frontend/public/mediapipe/wasm/vision_wasm_module_internal.wasm` (`13,793,942` bytes)
+
+When upgrading `@mediapipe/tasks-vision` in `frontend/package.json`, re-copy the matching WASM files from `node_modules/@mediapipe/tasks-vision/wasm/` into `frontend/public/mediapipe/wasm/` so runtime and JS bundle versions stay aligned. In production Nginx, `/mediapipe/` explicitly serves `.wasm` as `application/wasm`, `.js` as `application/javascript`, and `.task` as `application/octet-stream` with 30-day caching.
 
 ---
 
@@ -198,7 +213,8 @@ npm run build -w frontend
 
 ## Production Deployment Checklist
 
-- **HTTPS & Secure Cookies**: Terminate TLS at reverse proxy/load balancer, set `NODE_ENV=production`, `TRUST_PROXY=true`, and exact `CORS_ORIGIN`/`APP_URL` origins. Cookies automatically get `Secure` + `HttpOnly` + `SameSite=Lax`.
+- **HTTPS, Secure Cookies & Camera Headers**: Terminate TLS at reverse proxy/load balancer, set `NODE_ENV=production`, `TRUST_PROXY=true`, and exact `CORS_ORIGIN`/`APP_URL` origins. Cookies automatically get `Secure` + `HttpOnly` + `SameSite=Lax`. Ensure reverse proxies preserve `Permissions-Policy: camera=(self)` and serve `/mediapipe/` with `application/wasm` for `.wasm` files (configured in [frontend/nginx.conf](frontend/nginx.conf)).
+- **Self-Hosted MediaPipe Assets**: Verify `frontend/public/mediapipe/` (`face_landmarker.task` + matching `@mediapipe/tasks-vision` WASM files) is present in the build artifact (`frontend/dist/mediapipe/`).
 - **Stable Secrets**: Set strong random `PHOTO_SIGNING_SECRET` (do not rely on dev fallback) and rotate credentials securely.
 - **External Services Still Required Before Public Launch**:
   1. Production **Email / SMS provider** replacing the `log` adapter in `backend/src/lib/notifications.js`.

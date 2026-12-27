@@ -30,7 +30,8 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# Vite, caches, downloaded ML models & temporary files
+# Vite, caches, ad-hoc ML models & temporary files
+# (Self-hosted MediaPipe Face Landmarker assets under public/mediapipe/ are intentionally tracked.)
 .vite/
 .cache/
 .eslintcache
@@ -38,6 +39,11 @@ tmp/
 *.tmp
 *.tsbuildinfo
 *.task
+*.tflite
+!public/mediapipe/models/face_landmarker.task
+!public/mediapipe/wasm/*
+*.partial
+*.download
 
 # Testing & coverage
 coverage/
