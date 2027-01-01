@@ -205,6 +205,16 @@ async function revokeOthers(req, res, next) {
   }
 }
 
+async function revokeAll(req, res, next) {
+  try {
+    const result = await authService.revokeAllSessions(req.userId);
+    clearSessionCookie(res);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
 async function changePassword(req, res, next) {
   try {
     const result = await authService.changePassword(req.userId, req.session.id, req.body);
@@ -241,6 +251,7 @@ module.exports = {
   listSessions,
   revokeSession,
   revokeOthers,
+  revokeAll,
   changePassword,
   verificationStatus,
   clearSessionCookie,

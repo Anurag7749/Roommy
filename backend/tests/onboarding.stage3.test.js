@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
@@ -33,8 +33,16 @@ const COMPLETE_USER = {
 };
 
 describe('Stage 3: Mandatory profile completion & onboarding privacy', () => {
+  const prevProvider = process.env.NOTIFICATION_PROVIDER;
+
   beforeEach(() => {
+    process.env.NOTIFICATION_PROVIDER = 'log';
     vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    if (prevProvider === undefined) delete process.env.NOTIFICATION_PROVIDER;
+    else process.env.NOTIFICATION_PROVIDER = prevProvider;
   });
 
   it('defaults newly registered profiles to HIDDEN, showAvatar=false, onboardingCompletedAt=null', async () => {

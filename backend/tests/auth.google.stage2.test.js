@@ -99,15 +99,19 @@ describe('Stage 2: Google ID token verification security', () => {
 
 describe('Stage 2: Google Sign Up vs Google Login & Explicit Linking', () => {
   const prevClientId = process.env.GOOGLE_CLIENT_ID;
+  const prevProvider = process.env.NOTIFICATION_PROVIDER;
 
   beforeEach(() => {
     process.env.GOOGLE_CLIENT_ID = TEST_CLIENT_ID;
+    process.env.NOTIFICATION_PROVIDER = 'log';
     googleService.clearReplayCacheForTesting();
     vi.restoreAllMocks();
   });
 
   afterEach(() => {
     process.env.GOOGLE_CLIENT_ID = prevClientId;
+    if (prevProvider === undefined) delete process.env.NOTIFICATION_PROVIDER;
+    else process.env.NOTIFICATION_PROVIDER = prevProvider;
   });
 
   it('Google Sign Up creates new Google-only account, prefills info, and requires manual name if missing', async () => {

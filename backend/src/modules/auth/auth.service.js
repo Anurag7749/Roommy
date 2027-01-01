@@ -1,10 +1,10 @@
 const bcrypt = require('bcryptjs');
 const prisma = require('../../lib/prisma');
 const logger = require('../../lib/logger');
-const { generateToken, hashToken } = require('../../lib/tokens');
+const { generateToken, hashToken, compareTokenHashes } = require('../../lib/tokens');
 const { recordAudit } = require('../../lib/audit');
-const { unauthorized, forbidden, conflict, badRequest, notFound } = require('../../lib/errors');
-const { sendEmailNotification } = require('../../lib/notifications');
+const { ApiError, ERROR_CODES, unauthorized, forbidden, conflict, badRequest, notFound } = require('../../lib/errors');
+const { sendEmailNotification, getEmailProviderStatus, maskEmail } = require('../../lib/notifications');
 const { CURRENT_CONSENT_NOTICE_VERSION } = require('../../lib/constants');
 const { disconnectSessionSockets, disconnectUserSockets } = require('../../realtime/socket');
 const { normalizeEmail } = require('./auth.validation');
@@ -15,17 +15,52 @@ const GOOGLE_ALREADY_REGISTERED_MESSAGE = 'An account with this Google profile a
 const GOOGLE_ALREADY_LINKED_OTHER_MESSAGE = 'This Google account is already linked to another ROOMMY account.';
 const GOOGLE_ALREADY_LINKED_SELF_MESSAGE = 'A Google account is already linked to your account.';
 
-const SESSION_TTL_DAYS = Number(process.env.SESSION_TTL_DAYS || 30);
-const BCRYPT_ROUNDS = Number(process.env.BCRYPT_ROUNDS || 12);
 const PASSWORD_RESET_TTL_HOURS = 1;
-const EMAIL_VERIFICATION_TTL_MINUTES = Number(process.env.EMAIL_VERIFICATION_TTL_MINUTES || 30);
-const EMAIL_VERIFICATION_COOLDOWN_MS = Number(process.env.EMAIL_VERIFICATION_COOLDOWN_SECONDS || 60) * 1000;
-const APP_URL = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
 const DUPLICATE_EMAIL_MESSAGE = 'An account with this email already exists. Please log in.';
 const DUPLICATE_PHONE_MESSAGE = 'An account with this phone number already exists.';
 const UNVERIFIED_LOGIN_MESSAGE =
   'Please verify your email address before logging in. You can request a new verification link.';
+const EMAIL_NOT_CONFIGURED_MESSAGE =
+  'Your account was created, but verification email delivery is not configured on this server yet. Please configure SMTP settings and use Resend Verification Email.';
+const EMAIL_SEND_FAILED_MESSAGE =
+  'Your account was created, but we could not deliver the verification email right now. Please use Resend Verification Email to try again.';
+const RESEND_GENERIC_MESSAGE =
+  'If an unverified account exists for this email, a verification link has been sent.';
+const RESEND_NOT_CONFIGURED_MESSAGE =
+  'Email delivery is not configured on this server yet. Please configure SMTP settings and try again.';
+const RESEND_FAILED_MESSAGE =
+  'We could not deliver the verification email right now. Please try again in a moment.';
 const DUMMY_HASH = bcrypt.hashSync('roommy-dummy-timing-guard-password', 10);
+const FAILED_RETRY_FLOOR_MS = 10 * 1000;
+
+function getSessionTtlDays() {
+  return Number(process.env.SESSION_TTL_DAYS || 30);
+}
+
+function getBcryptRounds() {
+  return Number(process.env.BCRYPT_ROUNDS || 12);
+}
+
+function getEmailVerificationTtlMinutes() {
+  return Number(process.env.EMAIL_VERIFICATION_TTL_MINUTES || 30);
+}
+
+function getEmailVerificationCooldownMs() {
+  return Number(process.env.EMAIL_VERIFICATION_COOLDOWN_SECONDS || 60) * 1000;
+}
+
+function getAppUrl() {
+  const configured = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  if (process.env.NODE_ENV === 'production') {
+    throw new ApiError(500, ERROR_CODES.INTERNAL_ERROR, 'APP_URL is not configured on this server.');
+  }
+  return 'http://localhost:5173';
+}
+
+const SESSION_TTL_DAYS = getSessionTtlDays();
+const BCRYPT_ROUNDS = getBcryptRounds();
+const EMAIL_VERIFICATION_TTL_MINUTES = getEmailVerificationTtlMinutes();
 
 async function createSession(userId, tx = prisma) {
   const token = generateToken();
@@ -35,14 +70,37 @@ async function createSession(userId, tx = prisma) {
       userId,
       tokenHash,
       status: 'ACTIVE',
-      expiresAt: new Date(Date.now() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000),
+      expiresAt: new Date(Date.now() + getSessionTtlDays() * 24 * 60 * 60 * 1000),
     },
   });
   return { token, session };
 }
 
 function buildVerificationUrl(rawToken) {
-  return `${APP_URL}/verify-email?token=${encodeURIComponent(rawToken)}`;
+  return `${getAppUrl()}/verify-email?token=${encodeURIComponent(rawToken)}`;
+}
+
+function buildResetUrl(rawToken) {
+  return `${getAppUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
+}
+
+async function recordEmailDeliveryResult(verificationId, delivery) {
+  if (!verificationId || !prisma.emailVerification?.update) return;
+  const now = new Date();
+  const data = {
+    deliveryStatus: delivery?.status || (delivery?.sent ? 'SENT' : 'FAILED'),
+    deliveryAttemptedAt: now,
+    deliveredAt: delivery?.sent ? now : null,
+    deliveryError: delivery?.sent ? null : (delivery?.error || 'DELIVERY_FAILED').slice(0, 80),
+  };
+  await prisma.emailVerification
+    .update({
+      where: { id: verificationId },
+      data,
+    })
+    .catch((err) => {
+      logger.warn({ err: { code: err?.code, name: err?.name } }, 'email_delivery_status_update_failed');
+    });
 }
 
 function publicUser(user) {
@@ -89,16 +147,19 @@ async function register({ email, phone, password, acceptTerms, acceptPrivacy, co
     select: { id: true, status: true },
   });
   if (existing && existing.status !== 'DELETED') {
-    throw conflict(DUPLICATE_EMAIL_MESSAGE);
+    throw conflict(DUPLICATE_EMAIL_MESSAGE, 'EMAIL_EXISTS');
   }
 
-  const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+  const passwordHash = await bcrypt.hash(password, getBcryptRounds());
   const now = new Date();
+  const ttlMinutes = getEmailVerificationTtlMinutes();
+  const cooldownSeconds = Math.ceil(getEmailVerificationCooldownMs() / 1000);
   const verificationToken = generateToken();
   const verificationTokenHash = hashToken(verificationToken);
-  const verificationExpiresAt = new Date(now.getTime() + EMAIL_VERIFICATION_TTL_MINUTES * 60 * 1000);
+  const verificationExpiresAt = new Date(now.getTime() + ttlMinutes * 60 * 1000);
 
   try {
+    let verificationRecordId = null;
     const user = await prisma.$transaction(async (tx) => {
       const created = await tx.user.create({
         data: {
@@ -158,37 +219,64 @@ async function register({ email, phone, password, acceptTerms, acceptPrivacy, co
       }
 
       if (tx.emailVerification && typeof tx.emailVerification.create === 'function') {
-        await tx.emailVerification.create({
+        const ev = await tx.emailVerification.create({
           data: {
             userId: created.id,
             tokenHash: verificationTokenHash,
             status: 'PENDING',
+            deliveryStatus: 'PENDING',
             expiresAt: verificationExpiresAt,
           },
         });
+        verificationRecordId = ev?.id || null;
       }
 
       return created;
     });
 
-    await sendEmailNotification({
+    const delivery = await sendEmailNotification({
       userId: user.id,
+      to: user.email,
       template: 'email_verification',
       metadata: {
         verificationUrl: buildVerificationUrl(verificationToken),
-        expiresInMinutes: EMAIL_VERIFICATION_TTL_MINUTES,
+        expiresInMinutes: ttlMinutes,
       },
-    }).catch(() => undefined);
+    });
+    const emailSent = Boolean(delivery?.sent);
+    const deliveryStatus = delivery?.status || (emailSent ? 'SENT' : 'FAILED');
+    await recordEmailDeliveryResult(verificationRecordId, {
+      ...delivery,
+      sent: emailSent,
+      status: deliveryStatus,
+    });
 
-    logger.info({ userId: user.id }, 'user_registered_pending_verification');
+    let message =
+      'Your account has been created. We have sent a verification link to your email address. Please verify your email to continue.';
+    if (!emailSent) {
+      message = deliveryStatus === 'NOT_CONFIGURED' ? EMAIL_NOT_CONFIGURED_MESSAGE : EMAIL_SEND_FAILED_MESSAGE;
+    }
+
+    const deliveryCategory = delivery?.category || (emailSent ? 'PROVIDER_ACCEPTED' : deliveryStatus);
+    logger.info(
+      { userId: user.id, emailDeliveryStatus: deliveryStatus, emailDeliveryCategory: deliveryCategory },
+      'user_registered_pending_verification',
+    );
     return {
       user: publicUser(user),
       requiresEmailVerification: true,
-      message: 'Account created. Please check your email to verify your account before logging in.',
+      emailDelivery: {
+        sent: emailSent,
+        status: deliveryStatus,
+        category: deliveryCategory,
+        maskedEmail: maskEmail(user.email),
+        cooldownSeconds: emailSent ? cooldownSeconds : 0,
+      },
+      message,
     };
   } catch (err) {
     if (err && err.code === 'P2002') {
-      throw conflict(isPhoneUniqueError(err) ? DUPLICATE_PHONE_MESSAGE : DUPLICATE_EMAIL_MESSAGE);
+      throw conflict(isPhoneUniqueError(err) ? DUPLICATE_PHONE_MESSAGE : DUPLICATE_EMAIL_MESSAGE, 'EMAIL_EXISTS');
     }
     throw err;
   }
@@ -211,14 +299,26 @@ async function verifyEmail({ token }) {
     },
   });
 
-  if (
-    !record ||
-    record.status !== 'PENDING' ||
-    record.expiresAt <= now ||
-    !record.user ||
-    record.user.status === 'DELETED'
-  ) {
-    throw badRequest('Invalid or expired verification link. Please request a new one.');
+  if (!record || !record.user || record.user.status === 'DELETED') {
+    throw badRequest('This verification link is invalid. Please request a new verification email.', 'TOKEN_INVALID');
+  }
+  if (record.status === 'USED') {
+    throw badRequest(
+      'This verification link has already been used. If your email is verified, you can sign in.',
+      'TOKEN_ALREADY_USED',
+    );
+  }
+  if (record.status === 'REVOKED') {
+    throw badRequest(
+      'This verification link was replaced by a newer link. Please check your latest email or request a new one.',
+      'TOKEN_REVOKED',
+    );
+  }
+  if (record.status === 'EXPIRED' || record.expiresAt <= now) {
+    throw badRequest('This verification link has expired. Please request a new verification email.', 'TOKEN_EXPIRED');
+  }
+  if (record.status !== 'PENDING') {
+    throw badRequest('This verification link is invalid. Please request a new verification email.', 'TOKEN_INVALID');
   }
 
   await prisma.$transaction(async (tx) => {
@@ -264,7 +364,12 @@ async function verifyEmail({ token }) {
     );
   });
 
-  await sendEmailNotification({ userId: record.userId, template: 'welcome' }).catch(() => undefined);
+  await sendEmailNotification({
+    userId: record.userId,
+    to: record.user.email,
+    template: 'welcome',
+    metadata: { appUrl: getAppUrl() },
+  }).catch(() => undefined);
   logger.info({ userId: record.userId }, 'email_verified');
   return {
     verified: true,
@@ -274,9 +379,26 @@ async function verifyEmail({ token }) {
 
 async function resendVerification({ email }) {
   const normalizedEmail = normalizeEmail(email);
+  const cooldownMs = getEmailVerificationCooldownMs();
+  const cooldownSeconds = Math.ceil(cooldownMs / 1000);
+  const ttlMinutes = getEmailVerificationTtlMinutes();
+
+  const providerStatus = getEmailProviderStatus();
+  if (!providerStatus.configured) {
+    logger.warn({ provider: providerStatus.provider }, 'resend_verification_email_provider_not_configured');
+    return {
+      sent: false,
+      deliveryStatus: 'NOT_CONFIGURED',
+      cooldownSeconds: 0,
+      message: RESEND_NOT_CONFIGURED_MESSAGE,
+    };
+  }
+
   const genericResponse = {
     sent: true,
-    message: 'If an unverified account exists for this email, a verification link has been sent.',
+    deliveryStatus: 'SENT',
+    cooldownSeconds,
+    message: RESEND_GENERIC_MESSAGE,
   };
 
   if (!normalizedEmail) {
@@ -295,29 +417,37 @@ async function resendVerification({ email }) {
   const latest = await prisma.emailVerification.findFirst({
     where: { userId: user.id },
     orderBy: { createdAt: 'desc' },
-    select: { createdAt: true },
+    select: { createdAt: true, deliveryStatus: true },
   });
-  if (latest && now.getTime() - new Date(latest.createdAt).getTime() < EMAIL_VERIFICATION_COOLDOWN_MS) {
-    return genericResponse;
+  if (latest) {
+    const elapsedMs = now.getTime() - new Date(latest.createdAt).getTime();
+    const lastFailed = latest.deliveryStatus === 'FAILED' || latest.deliveryStatus === 'NOT_CONFIGURED';
+    const requiredWaitMs = lastFailed ? FAILED_RETRY_FLOOR_MS : cooldownMs;
+    if (elapsedMs < requiredWaitMs) {
+      return genericResponse;
+    }
   }
 
   const verificationToken = generateToken();
   const verificationTokenHash = hashToken(verificationToken);
-  const expiresAt = new Date(now.getTime() + EMAIL_VERIFICATION_TTL_MINUTES * 60 * 1000);
+  const expiresAt = new Date(now.getTime() + ttlMinutes * 60 * 1000);
 
+  let verificationRecordId = null;
   await prisma.$transaction(async (tx) => {
     await tx.emailVerification.updateMany({
       where: { userId: user.id, status: 'PENDING' },
       data: { status: 'REVOKED' },
     });
-    await tx.emailVerification.create({
+    const created = await tx.emailVerification.create({
       data: {
         userId: user.id,
         tokenHash: verificationTokenHash,
         status: 'PENDING',
+        deliveryStatus: 'PENDING',
         expiresAt,
       },
     });
+    verificationRecordId = created?.id || null;
     if (tx.verificationRecord?.updateMany) {
       await tx.verificationRecord.updateMany({
         where: { userId: user.id, type: 'EMAIL', status: 'PENDING' },
@@ -326,14 +456,32 @@ async function resendVerification({ email }) {
     }
   });
 
-  await sendEmailNotification({
+  const delivery = await sendEmailNotification({
     userId: user.id,
+    to: user.email,
     template: 'email_verification',
     metadata: {
       verificationUrl: buildVerificationUrl(verificationToken),
-      expiresInMinutes: EMAIL_VERIFICATION_TTL_MINUTES,
+      expiresInMinutes: ttlMinutes,
     },
-  }).catch(() => undefined);
+  });
+  const emailSent = Boolean(delivery?.sent);
+  const deliveryStatus = delivery?.status || (emailSent ? 'SENT' : 'FAILED');
+  await recordEmailDeliveryResult(verificationRecordId, {
+    ...delivery,
+    sent: emailSent,
+    status: deliveryStatus,
+  });
+
+  if (!emailSent) {
+    logger.error({ userId: user.id, deliveryStatus }, 'email_verification_resend_failed');
+    return {
+      sent: false,
+      deliveryStatus,
+      cooldownSeconds: 0,
+      message: deliveryStatus === 'NOT_CONFIGURED' ? RESEND_NOT_CONFIGURED_MESSAGE : RESEND_FAILED_MESSAGE,
+    };
+  }
 
   logger.info({ userId: user.id }, 'email_verification_resent');
   return genericResponse;
@@ -357,10 +505,10 @@ async function login({ email, password }) {
     throw unauthorized('Invalid email or password');
   }
   if (user.status !== 'ACTIVE' && user.status !== 'PAUSED') {
-    throw forbidden('This account is not active. Please contact support.');
+    throw forbidden('This account is not active. Please contact support.', 'ACCOUNT_INACTIVE');
   }
   if (!user.emailVerifiedAt) {
-    throw forbidden(UNVERIFIED_LOGIN_MESSAGE);
+    throw forbidden(UNVERIFIED_LOGIN_MESSAGE, 'EMAIL_NOT_VERIFIED');
   }
   const { token } = await createSession(user.id);
   return { user: publicUser(user), token };
@@ -386,6 +534,16 @@ async function logout({ token }) {
 }
 
 async function startRecovery({ email }) {
+  const providerStatus = getEmailProviderStatus();
+  if (!providerStatus.configured) {
+    logger.warn({ provider: providerStatus.provider }, 'password_recovery_email_provider_not_configured');
+    return {
+      requested: false,
+      emailDelivery: { sent: false, status: 'NOT_CONFIGURED' },
+      message: 'Password reset emails are not available because email delivery is not configured on this server yet.',
+    };
+  }
+
   const normalizedEmail = normalizeEmail(email);
   const user = await prisma.user.findUnique({
     where: { email: normalizedEmail },
@@ -394,22 +552,59 @@ async function startRecovery({ email }) {
   if (user && user.status !== 'DELETED') {
     const token = generateToken();
     const tokenHash = hashToken(token);
-    await prisma.passwordReset.create({
-      data: {
-        userId: user.id,
-        tokenHash,
-        status: 'PENDING',
-        expiresAt: new Date(Date.now() + PASSWORD_RESET_TTL_HOURS * 60 * 60 * 1000),
+    const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_HOURS * 60 * 60 * 1000);
+    let createdResetId = null;
+    await prisma.$transaction(async (tx) => {
+      if (tx.passwordReset?.updateMany) {
+        await tx.passwordReset.updateMany({
+          where: { userId: user.id, status: 'PENDING' },
+          data: { status: 'REVOKED' },
+        });
+      }
+      const createdReset = await tx.passwordReset.create({
+        data: {
+          userId: user.id,
+          tokenHash,
+          status: 'PENDING',
+          expiresAt,
+        },
+      });
+      createdResetId = createdReset?.id || null;
+    });
+
+    const delivery = await sendEmailNotification({
+      userId: user.id,
+      to: user.email,
+      template: 'password_reset',
+      metadata: {
+        resetUrl: buildResetUrl(token),
+        expiresInHours: PASSWORD_RESET_TTL_HOURS,
       },
     });
-    await sendEmailNotification({
-      userId: user.id,
-      template: 'password_reset',
-      metadata: { expiresInHours: PASSWORD_RESET_TTL_HOURS },
-    }).catch(() => undefined);
+    if (!delivery?.sent) {
+      if (createdResetId && prisma.passwordReset?.updateMany) {
+        await prisma.passwordReset
+          .updateMany({
+            where: { id: createdResetId, status: 'PENDING' },
+            data: { status: 'REVOKED' },
+          })
+          .catch(() => undefined);
+      }
+      logger.error({ userId: user.id, status: delivery?.status || 'FAILED' }, 'password_recovery_email_failed');
+      throw new ApiError(
+        503,
+        ERROR_CODES.INTERNAL_ERROR,
+        'We could not send the password reset email right now. Please try again shortly.',
+        'EMAIL_DELIVERY_FAILED',
+      );
+    }
     logger.info({ userId: user.id }, 'password_recovery_requested');
   }
-  return { requested: true };
+  return {
+    requested: true,
+    emailDelivery: { sent: true, status: 'SENT' },
+    message: 'If an account matches this email, password reset instructions have been sent.',
+  };
 }
 
 async function confirmRecovery({ token, newPassword }) {
@@ -424,28 +619,32 @@ async function confirmRecovery({ token, newPassword }) {
     },
   });
 
-  if (!reset || reset.status !== 'PENDING' || reset.expiresAt <= now || !reset.user || reset.user.status === 'DELETED') {
+  if (
+    !reset ||
+    !compareTokenHashes(reset.tokenHash, tokenHash) ||
+    reset.status !== 'PENDING' ||
+    reset.expiresAt <= now ||
+    !reset.user ||
+    reset.user.status === 'DELETED'
+  ) {
     throw badRequest('Invalid or expired reset token');
   }
 
-  const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+  const passwordHash = await bcrypt.hash(newPassword, getBcryptRounds());
 
   await prisma.$transaction(async (tx) => {
-    if (tx.passwordReset.updateMany) {
-      const claimed = await tx.passwordReset.updateMany({
-        where: { id: reset.id, status: 'PENDING', expiresAt: { gt: now } },
-        data: { status: 'USED', usedAt: now },
-      });
-      if (claimed.count !== 1) {
-        throw badRequest('Invalid or expired reset token');
-      }
-    } else {
-      await tx.passwordReset.update({
-        where: { id: reset.id },
-        data: { status: 'USED', usedAt: now },
-      });
+    const claimed = await tx.passwordReset.updateMany({
+      where: { id: reset.id, status: 'PENDING', expiresAt: { gt: now } },
+      data: { status: 'USED', usedAt: now },
+    });
+    if (claimed.count !== 1) {
+      throw badRequest('Invalid or expired reset token');
     }
 
+    await tx.passwordReset.updateMany({
+      where: { userId: reset.userId, status: 'PENDING', id: { not: reset.id } },
+      data: { status: 'REVOKED' },
+    });
     await tx.user.update({
       where: { id: reset.userId },
       data: { passwordHash },
@@ -454,6 +653,16 @@ async function confirmRecovery({ token, newPassword }) {
       where: { userId: reset.userId, status: 'ACTIVE' },
       data: { status: 'REVOKED' },
     });
+    await recordAudit(
+      {
+        actorId: reset.userId,
+        action: 'PASSWORD_RESET_COMPLETED',
+        resourceType: 'USER',
+        resourceId: reset.userId,
+        outcome: 'SUCCESS',
+      },
+      tx,
+    );
   });
 
   disconnectUserSockets(reset.userId);
@@ -538,6 +747,34 @@ async function revokeOtherSessions(userId, currentSessionId) {
     disconnectSessionSockets(s.id);
   }
   return { revokedCount: others.length };
+}
+
+async function revokeAllSessions(userId) {
+  const result = await prisma.$transaction(async (tx) => {
+    const updated = await tx.session.updateMany({
+      where: {
+        userId,
+        status: 'ACTIVE',
+      },
+      data: { status: 'REVOKED' },
+    });
+    await recordAudit(
+      {
+        actorId: userId,
+        action: 'ALL_SESSIONS_REVOKED',
+        resourceType: 'SESSION',
+        resourceId: userId,
+        outcome: 'SUCCESS',
+        metadata: { revokedCount: updated.count },
+      },
+      tx,
+    );
+    return updated;
+  });
+
+  disconnectUserSockets(userId);
+  logger.info({ userId, revokedCount: result.count }, 'all_sessions_revoked');
+  return { revoked: true, revokedCount: result.count };
 }
 
 async function googleSignup(
@@ -665,7 +902,12 @@ async function googleSignup(
       return { user: publicUser(created), token };
     });
 
-    await sendEmailNotification({ userId: result.user.id, template: 'welcome' }).catch(() => undefined);
+    await sendEmailNotification({
+      userId: result.user.id,
+      to: result.user.email,
+      template: 'welcome',
+      metadata: { appUrl: getAppUrl() },
+    }).catch(() => undefined);
     logger.info({ userId: result.user.id }, 'google_signup_completed');
 
     return {
@@ -882,7 +1124,7 @@ async function changePassword(userId, currentSessionId, { currentPassword, newPa
   if (!valid) {
     throw unauthorized('Current password is incorrect');
   }
-  const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+  const passwordHash = await bcrypt.hash(newPassword, getBcryptRounds());
   const others = await prisma.session.findMany({
     where: { userId, status: 'ACTIVE', id: { not: currentSessionId } },
     select: { id: true },
@@ -966,6 +1208,7 @@ module.exports = {
   listActiveSessions,
   revokeSessionById,
   revokeOtherSessions,
+  revokeAllSessions,
   changePassword,
   getVerificationStatus,
   publicUser,

@@ -20,6 +20,7 @@ const {
   listSessions,
   revokeSession,
   revokeOthers,
+  revokeAll,
   changePassword,
   verificationStatus,
 } = require('./auth.controller');
@@ -69,6 +70,36 @@ const resendVerificationLimiter = rateLimit({
   },
 });
 
+const recoveryLimiter = rateLimit({
+  windowMs: windowMinutes * 60 * 1000,
+  limit: Number(process.env.PASSWORD_RECOVERY_LIMIT || 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    res.status(429).json({
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Too many password recovery requests. Please wait before trying again.',
+      },
+    });
+  },
+});
+
+const recoveryConfirmLimiter = rateLimit({
+  windowMs: windowMinutes * 60 * 1000,
+  limit: Number(process.env.PASSWORD_RECOVERY_CONFIRM_LIMIT || 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    res.status(429).json({
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Too many password reset attempts. Please wait before trying again.',
+      },
+    });
+  },
+});
+
 router.get('/google/nonce', getGoogleNonce);
 router.post('/google/signup', authLimiter, validate(googleSignupSchema), googleSignup);
 router.post('/google/login', authLimiter, validate(googleTokenSchema), googleLogin);
@@ -78,8 +109,8 @@ router.post('/verify-email', authLimiter, validate(verifyEmailSchema), verifyEma
 router.post('/verify-email/resend', resendVerificationLimiter, validate(resendVerificationSchema), resendVerification);
 router.post('/login', authLimiter, validate(loginSchema), login);
 router.post('/logout', logout);
-router.post('/recovery', authLimiter, validate(recoverySchema), recovery);
-router.post('/recovery/confirm', authLimiter, validate(confirmRecoverySchema), confirmRecovery);
+router.post('/recovery', recoveryLimiter, validate(recoverySchema), recovery);
+router.post('/recovery/confirm', recoveryConfirmLimiter, validate(confirmRecoverySchema), confirmRecovery);
 
 router.get('/me', requireAuth, me);
 router.get('/oauth', requireAuth, listOAuthAccounts);
@@ -88,6 +119,7 @@ router.delete('/google/link', requireAuth, authLimiter, unlinkGoogle);
 router.get('/sessions', requireAuth, listSessions);
 router.delete('/sessions/:id', requireAuth, validate(sessionIdParamSchema, 'params'), revokeSession);
 router.post('/sessions/revoke-others', requireAuth, revokeOthers);
+router.post('/sessions/revoke-all', requireAuth, revokeAll);
 router.post('/change-password', requireAuth, authLimiter, validate(changePasswordSchema), changePassword);
 router.get('/verification', requireAuth, verificationStatus);
 

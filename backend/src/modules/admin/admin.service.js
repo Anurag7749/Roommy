@@ -2,6 +2,7 @@ const prisma = require('../../lib/prisma');
 const { notFound, conflict } = require('../../lib/errors');
 const { recordAudit } = require('../../lib/audit');
 const { emitToConversation } = require('../../realtime/socket');
+const { getEmailDiagnostics, sendEmailNotification, maskEmail } = require('../../lib/notifications');
 
 const REPORT_TRANSITIONS = Object.freeze({
   OPEN: ['REVIEWING', 'RESOLVED', 'DISMISSED'],
@@ -276,6 +277,58 @@ async function listVerificationRecords(actorId, { userId, type, status, page = 1
   };
 }
 
+async function getAdminEmailDiagnostics(actorId, { checkTransport = false } = {}) {
+  const diagnostics = await getEmailDiagnostics({ checkTransport });
+
+  await recordAudit({
+    actorId,
+    action: 'ADMIN_EMAIL_DIAGNOSTICS_VIEWED',
+    resourceType: 'EMAIL_SERVICE',
+    outcome: 'SUCCESS',
+    metadata: {
+      provider: diagnostics.provider,
+      configured: diagnostics.configured,
+      checkTransport: Boolean(checkTransport),
+      transportOk: diagnostics.transport ? diagnostics.transport.ok : null,
+    },
+  });
+
+  return { email: diagnostics };
+}
+
+async function sendAdminTestEmail(actorId, { to }) {
+  const delivery = await sendEmailNotification({
+    userId: actorId,
+    to,
+    template: 'test_email',
+    metadata: { checkedAt: new Date().toISOString() },
+  });
+
+  await recordAudit({
+    actorId,
+    action: 'ADMIN_EMAIL_TEST_SENT',
+    resourceType: 'EMAIL_SERVICE',
+    outcome: delivery.sent ? 'SUCCESS' : 'FAILURE',
+    metadata: {
+      provider: delivery.provider,
+      status: delivery.status,
+      category: delivery.category || null,
+      maskedRecipient: maskEmail(to),
+    },
+  });
+
+  return {
+    sent: Boolean(delivery.sent),
+    status: delivery.status,
+    category: delivery.category || null,
+    provider: delivery.provider,
+    maskedRecipient: maskEmail(to),
+    message: delivery.sent
+      ? 'Test email was accepted by the SMTP provider. Check the recipient inbox (including spam/junk).'
+      : `Test email was not sent (${delivery.category || delivery.status}).`,
+  };
+}
+
 module.exports = {
   REPORT_TRANSITIONS,
   canTransitionReport,
@@ -283,4 +336,6 @@ module.exports = {
   applyReportAction,
   listAuditLogs,
   listVerificationRecords,
+  getAdminEmailDiagnostics,
+  sendAdminTestEmail,
 };

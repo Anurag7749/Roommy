@@ -41,11 +41,32 @@ const adminVerificationRecordsQuerySchema = z
   })
   .strict();
 
+const adminEmailDiagnosticsQuerySchema = z
+  .object({
+    checkTransport: z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((v) => v === 'true'),
+  })
+  .strict();
+
+const adminTestEmailSchema = z
+  .object({
+    to: z
+      .string({ required_error: 'Recipient email is required' })
+      .trim()
+      .toLowerCase()
+      .email('Please provide a valid recipient email address'),
+  })
+  .strict();
+
 module.exports = {
   reportIdParamSchema,
   adminReportsQuerySchema,
   reportActionSchema,
   auditLogsQuerySchema,
   adminVerificationRecordsQuerySchema,
+  adminEmailDiagnosticsQuerySchema,
+  adminTestEmailSchema,
 };
 

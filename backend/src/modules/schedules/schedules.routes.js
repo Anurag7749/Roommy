@@ -1,5 +1,5 @@
 const { Router } = require('express');
-const { requireAuth } = require('../../middleware/auth');
+const { requireAuth, requireOnboardingComplete } = require('../../middleware/auth');
 const { validate } = require('../../middleware/validate');
 const {
   listSchedulesHandler,
@@ -20,7 +20,12 @@ const router = Router();
 router.use('/schedules', requireAuth);
 
 router.get('/schedules', listSchedulesHandler);
-router.get('/schedules/compare/:peerId', validate(peerIdParamSchema, 'params'), compareScheduleHandler);
+router.get(
+  '/schedules/compare/:peerId',
+  requireOnboardingComplete,
+  validate(peerIdParamSchema, 'params'),
+  compareScheduleHandler,
+);
 router.post('/schedules', validate(createScheduleSchema), createScheduleHandler);
 router.put(
   '/schedules/:id',

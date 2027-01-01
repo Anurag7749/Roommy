@@ -34,11 +34,16 @@ function errorHandler(err, req, res, next) {
     );
   }
 
+  const errorPayload = {
+    code,
+    message,
+  };
+  if (err instanceof ApiError && err.reason) {
+    errorPayload.reason = err.reason;
+  }
+
   return res.status(status).json({
-    error: {
-      code,
-      message,
-    },
+    error: errorPayload,
   });
 }
 

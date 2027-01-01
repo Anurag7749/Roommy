@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 import { createRequire } from 'module';
 
@@ -17,8 +17,16 @@ const {
 } = require('../src/modules/auth/auth.service');
 
 describe('Stage 1: Email uniqueness, registration consents, verification & login security', () => {
+  const prevProvider = process.env.NOTIFICATION_PROVIDER;
+
   beforeEach(() => {
+    process.env.NOTIFICATION_PROVIDER = 'log';
     vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    if (prevProvider === undefined) delete process.env.NOTIFICATION_PROVIDER;
+    else process.env.NOTIFICATION_PROVIDER = prevProvider;
   });
 
   it('normalizes email (trim + lowercase) and rejects existing account before transaction', async () => {
@@ -201,23 +209,42 @@ describe('Stage 1: Email uniqueness, registration consents, verification & login
   });
 
   it('returns non-enumerating response on resend verification and respects cooldown', async () => {
-    vi.spyOn(prisma.user, 'findUnique').mockResolvedValue(null);
-    const missing = await resendVerification({ email: 'nobody@example.com' });
-    expect(missing.sent).toBe(true);
+    const prev = {
+      NOTIFICATION_PROVIDER: process.env.NOTIFICATION_PROVIDER,
+      SMTP_HOST: process.env.SMTP_HOST,
+      SMTP_PORT: process.env.SMTP_PORT,
+      EMAIL_FROM: process.env.EMAIL_FROM,
+    };
+    process.env.NOTIFICATION_PROVIDER = 'smtp';
+    process.env.SMTP_HOST = '127.0.0.1';
+    process.env.SMTP_PORT = '587';
+    process.env.EMAIL_FROM = 'no-reply@roommy.test';
 
-    vi.spyOn(prisma.user, 'findUnique').mockResolvedValue({
-      id: 'u-1',
-      email: 'u1@example.com',
-      status: 'ACTIVE',
-      emailVerifiedAt: null,
-    });
-    vi.spyOn(prisma.emailVerification, 'findFirst').mockResolvedValue({
-      createdAt: new Date(), // inside 60s cooldown
-    });
-    const txSpy = vi.spyOn(prisma, '$transaction');
-    const cooled = await resendVerification({ email: '  U1@Example.com ' });
-    expect(cooled.sent).toBe(true);
-    expect(txSpy).not.toHaveBeenCalled();
+    try {
+      vi.spyOn(prisma.user, 'findUnique').mockResolvedValue(null);
+      const missing = await resendVerification({ email: 'nobody@example.com' });
+      expect(missing.sent).toBe(true);
+
+      vi.spyOn(prisma.user, 'findUnique').mockResolvedValue({
+        id: 'u-1',
+        email: 'u1@example.com',
+        status: 'ACTIVE',
+        emailVerifiedAt: null,
+      });
+      vi.spyOn(prisma.emailVerification, 'findFirst').mockResolvedValue({
+        createdAt: new Date(), // inside 60s cooldown
+        deliveryStatus: 'SENT',
+      });
+      const txSpy = vi.spyOn(prisma, '$transaction');
+      const cooled = await resendVerification({ email: '  U1@Example.com ' });
+      expect(cooled.sent).toBe(true);
+      expect(txSpy).not.toHaveBeenCalled();
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   it('blocks unverified session in requireAuth middleware with 403', async () => {

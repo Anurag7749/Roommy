@@ -11,13 +11,18 @@ build/
 !.env.example
 !.env.*.example
 
-# Secrets, OAuth downloads & local TLS certificates
+# Secrets, OAuth/SMTP downloads & local TLS certificates
 *.pem
 *.key
 *.crt
 *.p12
+*.eml
+*.mbox
+*.msg
 client_secret*.json
 *service-account*.json
+smtp*.json
+mail*.json
 .google/
 
 # Logs, PIDs & dev server output

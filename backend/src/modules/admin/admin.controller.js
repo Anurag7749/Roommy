@@ -36,9 +36,29 @@ async function listVerificationRecordsHandler(req, res, next) {
   }
 }
 
+async function getEmailDiagnosticsHandler(req, res, next) {
+  try {
+    const result = await adminService.getAdminEmailDiagnostics(req.userId, req.query);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function sendTestEmailHandler(req, res, next) {
+  try {
+    const result = await adminService.sendAdminTestEmail(req.userId, req.body);
+    return res.status(result.sent ? 200 : 503).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   listReportsQueueHandler,
   applyReportActionHandler,
   listAuditLogsHandler,
   listVerificationRecordsHandler,
+  getEmailDiagnosticsHandler,
+  sendTestEmailHandler,
 };

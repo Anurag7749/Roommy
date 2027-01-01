@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import api from '../lib/api';
@@ -6,6 +6,15 @@ import AuthShell from '../components/auth/AuthShell';
 import GoogleAuthButton from '../components/auth/GoogleAuthButton';
 import PasswordInput, { PasswordStrengthMeter } from '../components/auth/PasswordInput';
 import { AlertCircleIcon, Button, CheckCircleIcon, Checkbox, FormField, Input, useToast } from '../components/ui';
+
+function maskEmailLocal(value) {
+  const trimmed = (value || '').trim().toLowerCase();
+  const at = trimmed.indexOf('@');
+  if (at <= 0) return trimmed;
+  const local = trimmed.slice(0, at);
+  const domain = trimmed.slice(at + 1);
+  return local.length <= 2 ? `${local[0]}***@${domain}` : `${local.slice(0, 2)}***@${domain}`;
+}
 
 export default function Register() {
   const [email, setEmail] = useState('');
@@ -20,12 +29,22 @@ export default function Register() {
   const [duplicateEmail, setDuplicateEmail] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState('');
+  const [emailDelivery, setEmailDelivery] = useState(null);
+  const [emailDeliveryMessage, setEmailDeliveryMessage] = useState('');
   const [resending, setResending] = useState(false);
   const [resendMessage, setResendMessage] = useState('');
+  const [resendStatus, setResendStatus] = useState('');
+  const [cooldown, setCooldown] = useState(0);
   const { register, googleSignup } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
   const consentsAccepted = confirmAge18 && acceptTerms && acceptPrivacy;
+
+  useEffect(() => {
+    if (cooldown <= 0) return undefined;
+    const timer = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
 
   async function handleGoogleSignup(idToken) {
     setFormError('');
@@ -110,13 +129,28 @@ export default function Register() {
         payload.phone = phone.trim();
       }
       const res = await register(payload);
+      const delivery = res?.emailDelivery || {
+        sent: false,
+        status: 'FAILED',
+        maskedEmail: maskEmailLocal(normalizedEmail),
+        cooldownSeconds: 0,
+      };
       setPendingVerificationEmail(res?.user?.email || normalizedEmail);
-      toast.success('Account created! Please verify your email before signing in.');
+      setEmailDelivery(delivery);
+      setEmailDeliveryMessage(res?.message || '');
+      if (delivery.sent) {
+        setCooldown(Number(delivery.cooldownSeconds || 60));
+        toast.success('Account created! Please check your inbox to verify your email.');
+      } else {
+        setCooldown(0);
+        toast.warning('Account created, but the verification email could not be sent yet.');
+      }
     } catch (err) {
       const status = err.response?.status;
+      const reason = err.response?.data?.error?.reason;
       const msg = err.response?.data?.error?.message || 'Unable to create account. Please try again.';
       setFormError(msg);
-      if (status === 409 && msg.toLowerCase().includes('email')) {
+      if (status === 409 && (reason === 'EMAIL_EXISTS' || msg.toLowerCase().includes('email'))) {
         setDuplicateEmail(true);
       }
     } finally {
@@ -125,13 +159,27 @@ export default function Register() {
   }
 
   async function handleResend() {
-    if (!pendingVerificationEmail) return;
+    if (!pendingVerificationEmail || resending || cooldown > 0) return;
     setResending(true);
     setResendMessage('');
+    setResendStatus('');
     setFormError('');
     try {
       const res = await api.post('/auth/verify-email/resend', { email: pendingVerificationEmail });
-      setResendMessage(res.data?.message || 'A new verification link has been sent if your account is unverified.');
+      const sent = Boolean(res.data?.sent);
+      setResendStatus(sent ? 'sent' : 'failed');
+      setResendMessage(
+        res.data?.message ||
+          (sent
+            ? 'A new verification link has been sent if your account is unverified.'
+            : 'We could not deliver the verification email right now.'),
+      );
+      if (sent) {
+        setEmailDelivery((prev) => ({ ...(prev || {}), sent: true, status: 'SENT' }));
+        setCooldown(Number(res.data?.cooldownSeconds || 60));
+      } else {
+        setCooldown(0);
+      }
     } catch (err) {
       setFormError(err.response?.data?.error?.message || 'Unable to resend verification email. Please wait and try again.');
     } finally {
@@ -140,6 +188,9 @@ export default function Register() {
   }
 
   if (pendingVerificationEmail) {
+    const emailSent = Boolean(emailDelivery?.sent);
+    const masked = emailDelivery?.maskedEmail || maskEmailLocal(pendingVerificationEmail);
+
     return (
       <AuthShell
         title="Verify your email"
@@ -154,19 +205,42 @@ export default function Register() {
         }
       >
         <div className="space-y-4">
-          <div className="flex items-start gap-3 rounded-control border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
-            <CheckCircleIcon size={18} className="mt-0.5 shrink-0 text-emerald-600" />
-            <div className="space-y-1">
-              <p className="font-semibold">Check your inbox</p>
-              <p className="text-xs leading-relaxed text-emerald-800">
-                We created your account for <span className="font-semibold">{pendingVerificationEmail}</span> and
-                sent a short-lived verification link. Please verify your email before logging in.
-              </p>
+          {emailSent ? (
+            <div className="flex items-start gap-3 rounded-control border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+              <CheckCircleIcon size={18} className="mt-0.5 shrink-0 text-emerald-600" />
+              <div className="space-y-1">
+                <p className="font-semibold">Please check your inbox to verify your email</p>
+                <p className="text-xs leading-relaxed text-emerald-800">
+                  We created your account for <span className="font-semibold">{masked}</span> and submitted a
+                  verification link to our email provider. Check your inbox and Spam/Junk folder—institutional
+                  or college addresses may filter or delay external links.
+                </p>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div
+              role="alert"
+              className="flex items-start gap-3 rounded-control border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
+            >
+              <AlertCircleIcon size={18} className="mt-0.5 shrink-0 text-amber-600" />
+              <div className="space-y-1">
+                <p className="font-semibold">Verification email was not delivered</p>
+                <p className="text-xs leading-relaxed text-amber-800">
+                  {emailDeliveryMessage ||
+                    `Your account for ${masked} was created, but we could not send the verification email yet.`}
+                </p>
+              </div>
+            </div>
+          )}
 
           {resendMessage ? (
-            <p className="rounded-control border border-accent-border bg-accent-soft px-3.5 py-2.5 text-xs font-medium text-accent">
+            <p
+              className={`rounded-control border px-3.5 py-2.5 text-xs font-medium ${
+                resendStatus === 'sent'
+                  ? 'border-accent-border bg-accent-soft text-accent'
+                  : 'border-amber-200 bg-amber-50 text-amber-800'
+              }`}
+            >
               {resendMessage}
             </p>
           ) : null}
@@ -182,8 +256,19 @@ export default function Register() {
           ) : null}
 
           <div className="space-y-2.5">
-            <Button type="button" variant="secondary" fullWidth loading={resending} onClick={handleResend}>
-              {resending ? 'Sending link...' : 'Resend verification email'}
+            <Button
+              type="button"
+              variant="secondary"
+              fullWidth
+              loading={resending}
+              disabled={cooldown > 0}
+              onClick={handleResend}
+            >
+              {resending
+                ? 'Sending link...'
+                : cooldown > 0
+                ? `Resend verification email (${cooldown}s)`
+                : 'Resend verification email'}
             </Button>
             <Link
               to={`/verify-email?email=${encodeURIComponent(pendingVerificationEmail)}`}
@@ -354,13 +439,25 @@ export default function Register() {
             className="flex items-start gap-2 rounded-control border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
           >
             <AlertCircleIcon size={15} className="mt-0.5 shrink-0 text-red-600" />
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <span>{formError}</span>
               {duplicateEmail ? (
-                <div>
-                  <Link to="/login" className="font-semibold text-red-800 underline hover:text-navy">
-                    Go to sign in
-                  </Link>
+                <div className="space-y-1 text-[11px] font-normal text-red-800">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-semibold">
+                    <Link to="/login" className="underline hover:text-navy">
+                      Go to sign in
+                    </Link>
+                    <Link to="/forgot-password" className="underline hover:text-navy">
+                      Forgot password?
+                    </Link>
+                    <Link
+                      to={`/verify-email?email=${encodeURIComponent(email.trim().toLowerCase())}`}
+                      className="underline hover:text-navy"
+                    >
+                      Resend verification email
+                    </Link>
+                  </div>
+                  <p>If you previously signed up with Google, use Log in with Google on the sign-in page.</p>
                 </div>
               ) : null}
             </div>

@@ -200,14 +200,20 @@ describe('Service behavior & authorization invariants', () => {
     });
     const tx = {
       user: { update: vi.fn().mockResolvedValue({}) },
-      passwordReset: { update: vi.fn().mockResolvedValue({}) },
+      passwordReset: {
+        updateMany: vi
+          .fn()
+          .mockResolvedValueOnce({ count: 1 })
+          .mockResolvedValueOnce({ count: 0 }),
+      },
       session: { updateMany: vi.fn().mockResolvedValue({}) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
     };
     vi.spyOn(prisma, '$transaction').mockImplementation(async (fn) => fn(tx));
 
     const result = await confirmRecovery({ token: rawToken, newPassword: 'newpassword123' });
     expect(result).toEqual({ reset: true });
-    expect(tx.passwordReset.update).toHaveBeenCalledWith(
+    expect(tx.passwordReset.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ status: 'USED' }),
       }),

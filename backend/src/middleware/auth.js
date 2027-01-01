@@ -54,6 +54,10 @@ async function requireAuth(req, res, next) {
       return next(unauthorized('Session invalid'));
     }
 
+    if (session.user.status !== 'ACTIVE' && session.user.status !== 'PAUSED') {
+      return next(forbidden('This account is not active. Please contact support.', 'ACCOUNT_INACTIVE'));
+    }
+
     if (!session.user.emailVerifiedAt) {
       return next(forbidden('Please verify your email address before accessing this feature.'));
     }

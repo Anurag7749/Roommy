@@ -47,11 +47,25 @@ describe('Stage 6 pilot readiness checks', () => {
     });
   });
 
-  it('notification adapter defaults to safe log provider', async () => {
-    const emailRes = await sendEmailNotification({ userId: 'u-1', template: 'welcome' });
-    const smsRes = await sendSmsNotification({ userId: 'u-1', template: 'otp' });
-    expect(emailRes).toEqual({ queued: true, provider: 'log' });
-    expect(smsRes).toEqual({ queued: true, provider: 'log' });
+  it('notification adapter defaults to truthful non-sending log provider', async () => {
+    const prevProvider = process.env.NOTIFICATION_PROVIDER;
+    delete process.env.NOTIFICATION_PROVIDER;
+    try {
+      const emailRes = await sendEmailNotification({ userId: 'u-1', template: 'welcome' });
+      const smsRes = await sendSmsNotification({ userId: 'u-1', template: 'otp' });
+      expect(emailRes).toEqual({
+        sent: false,
+        queued: false,
+        status: 'NOT_CONFIGURED',
+        category: 'NOT_CONFIGURED',
+        provider: 'log',
+        error: 'EMAIL_PROVIDER_NOT_CONFIGURED',
+      });
+      expect(smsRes).toEqual({ sent: false, queued: true, provider: 'log' });
+    } finally {
+      if (prevProvider === undefined) delete process.env.NOTIFICATION_PROVIDER;
+      else process.env.NOTIFICATION_PROVIDER = prevProvider;
+    }
   });
 });
 

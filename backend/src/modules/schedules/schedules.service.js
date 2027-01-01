@@ -99,7 +99,7 @@ async function compareWithPeer(currentUserId, peerId) {
     prisma.user.findUnique({
       where: { id: peerId },
       include: {
-        profile: { select: { displayName: true, visibility: true, scheduleVisibility: true } },
+        profile: { select: { displayName: true, visibility: true, scheduleVisibility: true, onboardingCompletedAt: true } },
         schedules: true,
       },
     }),
@@ -115,7 +115,7 @@ async function compareWithPeer(currentUserId, peerId) {
     }),
   ]);
 
-  if (!peer || peer.status !== 'ACTIVE' || !peer.profile) {
+  if (!peer || peer.status !== 'ACTIVE' || !peer.profile || !peer.profile.onboardingCompletedAt) {
     throw notFound('Member not found');
   }
   if (peer.profile.visibility !== 'PUBLIC' && !acceptedConn) {

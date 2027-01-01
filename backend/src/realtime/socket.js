@@ -112,8 +112,16 @@ async function authenticateSocket(socket, next) {
       },
     });
 
-    if (!session || session.expiresAt <= new Date() || !session.user || session.user.status === 'DELETED') {
+    if (
+      !session ||
+      session.expiresAt <= new Date() ||
+      !session.user ||
+      session.user.status === 'DELETED'
+    ) {
       return next(new Error('AUTH_REQUIRED'));
+    }
+    if (session.user.status !== 'ACTIVE' && session.user.status !== 'PAUSED') {
+      return next(new Error('ACCOUNT_INACTIVE'));
     }
     if (!session.user.emailVerifiedAt) {
       return next(new Error('EMAIL_NOT_VERIFIED'));

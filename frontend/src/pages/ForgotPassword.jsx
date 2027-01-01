@@ -9,6 +9,8 @@ export default function ForgotPassword() {
   const [emailError, setEmailError] = useState('');
   const [formError, setFormError] = useState('');
   const [submitted, setSubmitted] = useState(false);
+  const [deliverySent, setDeliverySent] = useState(true);
+  const [statusMessage, setStatusMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const toast = useToast();
 
@@ -24,9 +26,16 @@ export default function ForgotPassword() {
 
     setSubmitting(true);
     try {
-      await api.post('/auth/recovery', { email: trimmed });
+      const res = await api.post('/auth/recovery', { email: trimmed });
+      const wasSent = Boolean(res.data?.requested && res.data?.emailDelivery?.sent !== false);
+      setDeliverySent(wasSent);
+      setStatusMessage(res.data?.message || '');
       setSubmitted(true);
-      toast.info('If an account exists, recovery instructions have been queued.');
+      if (wasSent) {
+        toast.info('If an account matches, password reset instructions have been sent.');
+      } else {
+        toast.warning('Password reset emails are not configured on this server yet.');
+      }
     } catch (err) {
       setFormError(err.response?.data?.error?.message || 'Unable to request password reset.');
     } finally {
@@ -52,15 +61,32 @@ export default function ForgotPassword() {
     >
       {submitted ? (
         <div className="space-y-4">
-          <div className="flex items-start gap-2.5 rounded-control border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
-            <CheckCircleIcon size={18} className="mt-0.5 text-emerald-600" />
-            <div className="space-y-1">
-              <p className="font-semibold">Check your recovery channel</p>
-              <p className="text-xs leading-relaxed text-emerald-800">
-                If an account matches <strong>{email.trim().toLowerCase()}</strong>, a one-time reset token valid for 1 hour has been generated.
-              </p>
+          {deliverySent ? (
+            <div className="flex items-start gap-2.5 rounded-control border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+              <CheckCircleIcon size={18} className="mt-0.5 text-emerald-600" />
+              <div className="space-y-1">
+                <p className="font-semibold">Check your inbox</p>
+                <p className="text-xs leading-relaxed text-emerald-800">
+                  {statusMessage ||
+                    `If an account matches ${email.trim().toLowerCase()}, a one-time reset link valid for 1 hour has been sent.`}
+                </p>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-control border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
+            >
+              <AlertCircleIcon size={18} className="mt-0.5 shrink-0 text-amber-600" />
+              <div className="space-y-1">
+                <p className="font-semibold">Email delivery not configured</p>
+                <p className="text-xs leading-relaxed text-amber-800">
+                  {statusMessage ||
+                    'Password reset emails cannot be delivered until SMTP settings are configured on this server.'}
+                </p>
+              </div>
+            </div>
+          )}
           <Link
             to="/reset-password"
             className="inline-flex w-full items-center justify-center rounded-control bg-navy px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-navy-hover"
